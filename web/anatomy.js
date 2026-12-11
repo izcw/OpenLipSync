@@ -145,6 +145,8 @@ for(const side of [-1,1]){
 }
 
 const centralEdges=[];
+// Landmarks on the actual rigid central incisor, in resting mouth widths.
+export let upperLabialFace;
 function buildArch(lower){
   const widths=lower?[.092,.099,.105,.103,.105,.136,.130]:[.124,.104,.108,.098,.098,.135,.126];
   const total=widths.reduce((sum,w)=>sum+w,0);
@@ -229,9 +231,12 @@ function buildArch(lower){
         return [.925-warmth,.899-1.15*warmth,.851-1.3*warmth];
       },Number(lower),side*direction);
       if(!index && side===1){
-        let tip=crownStart;
-        for(let k=crownStart+11;k<vertices.length;k+=11)
+        let tip=crownStart,front=crownStart;
+        for(let k=crownStart+11;k<vertices.length;k+=11){
           if(direction*(vertices[k+1]-vertices[tip+1])>0)tip=k;
+          if(vertices[k+2]<vertices[front+2])front=k;
+        }
+        if(!lower)upperLabialFace=vertices.slice(front,front+3);
         centralEdges.push(vertices.slice(tip,tip+3));
       }
     }
@@ -239,6 +244,7 @@ function buildArch(lower){
 }
 buildArch(false);
 buildArch(true);
+export const upperIncisalEdge=centralEdges[0];
 // Anchor the inspection camera to the midpoint of the two modelled incisal
 // edges, including their actual overbite and front-to-back separation.
 export function incisalMidpoint(opening){

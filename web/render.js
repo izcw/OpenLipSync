@@ -1,5 +1,5 @@
 // Two observed contours, with smooth interpolation between the measured anchors.
-import {oralRenderer,oralVertices,incisalMidpoint,restingBite} from './anatomy.js';
+import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge} from './anatomy.js';
 const N=288, LIP=20, LAYERS=44, BACK=19;
 const totalRings=LAYERS+1+BACK;
 const mix = (a,b,t) => a.map((v,k)=>v+(b[k]-v)*t);
@@ -415,6 +415,21 @@ const neutralBite=incisalMidpoint(0);
 // Recess the maxillary incisal edge behind the resting upper lip. With
 // equal lip travel this exposes enamel gradually instead of the whole gum.
 const dentalSeam=neutralBite[0]+restingBite.overbite*.5+.028;
+const centralLipDepth=.127;
+// Register the upper crown to the inner surface of the resting upper lip.
+// Use the same cross-section as fillSurface, at the height of the labial face.
+export function oralAnchor(points){
+  const span=width(points),inner=points[25],outer=points[5],origin=mid(points);
+  origin[1]=inner[1]+.32*(points[35][1]-inner[1])-dentalSeam*span;
+  const height=origin[1]+upperLabialFace[1]*span;
+  const fraction=clip((inner[1]-height)/Math.max(.001*span,inner[1]-outer[1]),0,1);
+  const ring=.5-Math.sin(Math.asin(1-2*fraction)/3);
+  const inside=inner[2]+fraction*(outer[2]-inner[2])+centralLipDepth*span*Math.sin(Math.PI*ring);
+  // Keep a thin clearance at the supporting crown and bound noisy depth estimates.
+  const seam=.5*(inner[2]+points[35][2]);
+  origin[2]=seam+span*clip((inside-seam)/span+.012-upperLabialFace[2],-.09,.015);
+  return origin;
+}
 // Side wall and closed posterior cut face of the lip specimen.
 const specimenBands=[[],[],[]];
 const sectionRings=4;
@@ -507,7 +522,7 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
     const tissue=clip(len(diff(inner,outer))/size,.045,.26)*size;
     const pad=lower ? .78+.22*lobe : .62+.38*Math.exp(-((Math.abs(side)-.28)**2)/.045);
     const fullness=Math.min(tissue*(lower?.24:.21),.024*size)*lobe*(1+lipRoll*(.40+.85*rounding));
-    const rearDepth=size*(.032+.095*lobe);
+    const rearDepth=size*(.032+(centralLipDepth-.032)*lobe);
     const corner=corners[side<0?0:1], cheek=side*side, jawWeight=Math.max(0,vertical);
     const margin=skinMargin(side,vertical,size,Boolean(rim));
     if(rim){
@@ -674,9 +689,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const mouthWidth=width(base.p), centerTarget=mid(base.p);
       const aperture=clip((dst[35][1]-dst[25][1])/mouthWidth,0,.55);
       // The upper arch remains attached to the maxilla throughout each syllable.
-      const mouthOrigin=mid(base.p);
-      mouthOrigin[1]=base.p[25][1]+.32*(base.p[35][1]-base.p[25][1])-dentalSeam*mouthWidth;
-      mouthOrigin[2]=(base.p[25][2]+base.p[35][2])*.5;
+      const mouthOrigin=oralAnchor(base.p);
       const local=p=>diff(p,centerTarget).map(v=>v/mouthWidth);
       const origin=local(mouthOrigin);
       const lipSpread=clip((width(dst)/mouthWidth-.93)*2,0,1);
@@ -699,9 +712,15 @@ export function stage(meshCanvas,actorCanvas,invalidate){
           const inner=sealed[20+i%20];
           const unrounded=p[1]-.5*s*gap*mouthWidth;
           const oval=p[1]-inner[1]+sealed[25][1]-.5*s*gap*mouthWidth;
+          const y=unrounded+(oval-unrounded)*rounded-.040*mouthWidth*labiodental*Math.max(0,s)**2;
+          const z=p[2]-mouthWidth*purse*(.45+.55*Math.abs(s));
+          const contact=labiodental*Math.max(0,-s)**3*(inside?1:.55);
+          // The lower wet line rises to the fixed upper incisal edge for /f,v/.
+          const edgeY=mouthOrigin[1]+mouthWidth*upperIncisalEdge[1];
+          const edgeZ=mouthOrigin[2]+mouthWidth*upperIncisalEdge[2];
           return [mouthOrigin[0]+(p[0]-mouthOrigin[0])*spreadAtRim,
-            unrounded+(oval-unrounded)*rounded,
-            p[2]+mouthWidth*(.13*labiodental*Math.max(0,-s)-purse*(.45+.55*Math.abs(s)))];
+            y+contact*(edgeY-(inner[1]-.5*s*gap*mouthWidth)),
+            z+contact*(edgeZ-inner[2])];
         });
       }
       if(inspectLips&&inspectLips[0]<=.001)meshLips=closedContour(meshLips);
@@ -781,7 +800,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         inspectTongue||tongue,1,tongueGrid,cutaway,cutaway&&sectioned,tissues);
       mesh.mask(0);
       if(cutaway&&wire){
-        fillSurface(view,meshLips,base.p,p=>anatomical(p.map((v,k)=>(v-mouthOrigin[k])/mouthWidth)),native,inspectLips?null:frame.tissue,inspectLips||resting?null:frame.expression,null,rim);
+        fillSurface(view,meshLips,base.p,p=>centeredDental(p.map((v,k)=>(v-mouthOrigin[k])/mouthWidth)),native,inspectLips?null:frame.tissue,inspectLips||resting?null:frame.expression,null,rim);
         mesh.vertices(view);mesh.depth(true);
         if(showSkin)mesh.draw(muscleLines,[.46,.36,.26],null,null,0,true);
         mesh.draw(lines,[.24,.58,.57],null,null,0,true);

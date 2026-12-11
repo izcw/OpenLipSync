@@ -364,16 +364,28 @@ fs.mkdirSync(out,{recursive:true});
     await page.locator('#reset').click();await page.locator('#skin').check();await page.locator('#wire').uncheck();
     await page.locator('#cutaway').check();
     const geometry=await page.evaluate(async()=>{
-      const {restingBite}=await import('./anatomy.js'),{retarget}=await import('./render.js');
+      const {restingBite,upperLabialFace}=await import('./anatomy.js'),{retarget,oralAnchor}=await import('./render.js');
       const [sample]=await (await fetch('/data/ayang/profile.json')).json();
       const p=sample.p,axis=p[10].map((v,k)=>v-p[0][k]),xy=Math.hypot(axis[0],axis[1]);
       const up=[-axis[1]/xy,axis[0]/xy,0],width=Math.hypot(...axis);
       const moved=p.map((point,i)=>point.map((v,k)=>v+Math.max(0,-Math.sin(i%20*Math.PI/10))*.21*width*up[k]));
       const result=retarget(moved,p,p,[sample]);
       const travel=i=>result[i].reduce((sum,v,k)=>sum+(v-p[i][k])*up[k]/width,0);
-      return {...restingBite,upper:travel(25),lower:travel(35)};
+      const origin=oralAnchor(p),faceY=origin[1]+width*upperLabialFace[1];
+      let nearest=Infinity,insideZ;
+      for(let j=0;j<=200;j++){
+        const r=j/200,t=r*r*(3-2*r),y=p[25][1]+t*(p[5][1]-p[25][1]);
+        if(Math.abs(y-faceY)>=nearest)continue;
+        nearest=Math.abs(y-faceY);
+        insideZ=p[25][2]+t*(p[5][2]-p[25][2])+.127*width*Math.sin(Math.PI*r);
+      }
+      const previousZ=(p[25][2]+p[35][2])*.5;
+      return {...restingBite,upper:travel(25),lower:travel(35),
+        oldClearance:(previousZ-insideZ)/width+upperLabialFace[2],
+        clearance:(origin[2]-insideZ)/width+upperLabialFace[2]};
     });
     console.log('前牙及上下唇',geometry);
+    assert.ok(geometry.clearance>0 && geometry.clearance<geometry.oldClearance && geometry.clearance<.03);
     assert.ok(geometry.overbite>.01 && geometry.overbite<.05 && geometry.overjet>.025 && geometry.overjet<.085);
     assert.ok(geometry.upper<-.08 && geometry.lower>.08 && Math.abs(geometry.upper+geometry.lower)<1e-5);
     await page.locator('#time').evaluate(e=>{e.value=0;e.dispatchEvent(new Event('input'));});
@@ -508,6 +520,19 @@ fs.mkdirSync(out,{recursive:true});
       await page.locator('#cutaway').check();await page.locator('#wire').check();
     }
     assert.ok(vowelPeaks[0]>vowelPeaks[1]&&vowelPeaks[1]>vowelPeaks[2]);
+    await phone('f');
+    await page.waitForFunction(()=>Number(document.querySelector('#phase').value)>4);
+    const fPhase=await page.evaluate(async()=>{
+      const {lips}=await (await fetch('/api/articulation/f')).json();
+      const peak=Math.max(...lips.map(p=>p[3]));
+      if(peak<.8)throw Error('未检测到唇齿接触相位');
+      return Math.round(100*lips.findIndex(p=>p[3]===peak)/(lips.length-1));
+    });
+    await page.locator('#phase').evaluate((el,t)=>{el.value=t;el.dispatchEvent(new Event('input'));},fPhase);
+    await page.locator('#cutaway').uncheck();await page.locator('#wire').uncheck();
+    await page.locator('#tongueGrid').uncheck();await orbit(42,-24);await inspect('发-唇齿接触');
+    await page.locator('#reset').click();await page.locator('#cutaway').check();
+    await page.locator('#tongueGrid').check();
     await page.locator('#wire').uncheck();
     await orbit(262);await inspect('解剖-后壁');
     await page.locator('#reset').click();
