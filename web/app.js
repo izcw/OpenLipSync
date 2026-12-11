@@ -1,0 +1,392 @@
+import {stage,topology,enamelCue} from './render.js';
+import {startStream} from './stream.js';
+const $=id=>document.getElementById(id);
+const ref=$('ref'), audio=$('audio'), notice=$('state');
+let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
+const scene=stage($('mesh'),$('result'),()=>{dirty=true;});
+const baselines=new Map();
+const action=$('action');
+let actionTrack,profileId;
+let liveClock=null,actionPTS=null,paint=0,inputCount=0,intervalStart=0,lastStats=0;
+let openingStart=null;
+function durationLabel(ms){
+  return ms<=1000?Math.round(ms)+' ms':(ms/1000).toFixed(2)+' s';
+}
+function resetMetrics(start=false){
+  openingStart=start?performance.now():null;
+  intervalStart=paint=inputCount=0;
+  $('firstOpen').textContent=start?'等待中':'—';
+  delete $('firstOpen').dataset.ms;
+  $('renderRate').textContent=$('sampleRate').textContent='—';
+  delete $('rates').dataset.renderFps;delete $('rates').dataset.inputFps;
+}
+const actionFrame=document.createElement('canvas'),actionPixels=actionFrame.getContext('2d',{alpha:false});
+let referencePTS=null;
+if(ref.requestVideoFrameCallback){
+  const presented=(_,meta)=>{
+    referencePTS=meta.mediaTime;dirty=true;
+    ref.requestVideoFrameCallback(presented);
+  };
+  ref.requestVideoFrameCallback(presented);
+}
+if(action.requestVideoFrameCallback){
+  const presented=(_,meta)=>{
+    if(action.readyState>=2){
+      if(actionFrame.width!==action.videoWidth||actionFrame.height!==action.videoHeight){
+        actionFrame.width=action.videoWidth;actionFrame.height=action.videoHeight;
+      }
+      actionPixels.drawImage(action,0,0);
+      actionPTS=meta.mediaTime;dirty=true;
+    }
+    action.requestVideoFrameCallback(presented);
+  };
+  action.requestVideoFrameCallback(presented);
+}
+const names={'dh-mini':'DH_live_mini 2.0',gan:'Wav2Lip + GAN',wav:'Wav2Lip',muse:'MuseTalk 1.5',latent:'LatentSync 1.5',xingyun:'星云 Test3'};
+function message(s,error=false){notice.textContent=s;notice.classList.toggle('error',error);}
+async function json(url,options){
+  const res=await fetch(url,options);
+  if(!res.ok){let data;try{data=await res.json();}catch{} throw Error(typeof data?.detail==='string'?data.detail:'请求失败（'+res.status+'）');}
+  return res.json();
+}
+async function operation(status,fn){
+  if(busy)return;busy=true;stopDemo();media.pause();resetMetrics();message(status);
+  document.querySelectorAll('aside button,aside input[type=file],#play,#step,#prevStep').forEach(el=>el.disabled=true);
+  try{await fn();}catch(e){resetMetrics();message(e.message,true);}
+  finally{busy=false;document.querySelectorAll('aside button,aside input[type=file],#play,#step,#prevStep').forEach(el=>el.disabled=false);}
+}
+function lastFrame(times,t){
+  let lo=0,hi=times.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(times[mid]<=t)lo=mid+1;else hi=mid;}
+  return Math.max(0,lo-1);
+}
+async function character(id){
+  const data=await json('/data/'+id+'/profile.json');
+  const loaded=await Promise.all(data.map(async s=>{
+    const image=new Image();image.src='/data/'+id+'/'+s.file;await image.decode();return {...s,image};
+  }));
+  if(id==='ayang'){
+    const lips=new Image();lips.src=new URL('./materials/ayang-lips.webp',import.meta.url);
+    await lips.decode();loaded[0].meshLipImage=lips;
+  }
+  profile=loaded;profileId=id;localStorage.setItem('rigProfile',id);dirty=true;
+  $('samples').textContent=loaded.length+' 张照片已拟合';
+  $('personLabel').textContent=id==='ayang'?'阿央 · 抬手讲解原动作':'自定义角色 · 固定参考头姿';
+}
+async function setReference(id,label){
+  stopDemo();
+  if(liveClock){liveClock.pause();liveClock=null;}
+  const data=await json('/data/'+id+'/track.json');audio.pause();ref.pause();
+  reference=track=data;referenceId=id;speech=false;media=ref;
+  $('transcript').value=data.transcript||'';
+  referencePTS=null;ref.src='/data/'+id+'/clip.mp4';ref.load();dirty=true;previous=-1;
+  $('sourceLabel').textContent=label;$('back').hidden=true;
+  localStorage.setItem('rigReference',JSON.stringify([id,label]));
+  const cues={asr:'按原声识别的普通话驱动舌位',transcript:'按校对台词驱动舌位',
+    unavailable:'原声识别未完成，可填写台词对齐舌位','no-speech':'未识别到语音'};
+  syncMode();message('视频轨迹已就绪 · '+(cues[data.tongueSource]||'无原声，舌位仅按口形估算'));
+}
+function syncMode(){
+  for(const [key,v] of baselines)v.controls=key==='xingyun'||referenceId!=='demo'||speech;
+  const status=$('benchNote');if(status)status.textContent=referenceId==='demo'&&!speech?
+    '五种驱动使用示例台词，跟随主时间轴。星云为独立采样，可单独播放。':
+    '以下为已有样片，当前输入不同，可单独播放作外观参考。';
+}
+async function upload(url,list,field){
+  const form=new FormData();for(const file of list)form.append(field,file);
+  return (await json(url,{method:'POST',body:form})).id;
+}
+$('upload').onchange=e=>{
+  const f=e.target.files[0];e.target.value='';if(f)operation('正在逐帧提取头姿和唇缘…',async()=>{
+    await setReference(await upload('/api/reference',[f],'file'),f.name);});
+};
+$('photos').onchange=e=>{
+  const files=Array.from(e.target.files).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+  e.target.value='';if(files.length)operation('正在拟合形象并建立口腔样本库…',async()=>{
+    await character(await upload('/api/profile',files,'files'));message('角色校准完成');});
+};
+$('demo').onclick=()=>operation('载入示例…',()=>setReference('demo','阿央 · 有声参考样片'));
+json('/api/presenter-reference').then(sample=>{
+  if(!sample.reference)return;
+  $('presenter').hidden=false;
+  $('presenter').onclick=()=>operation('载入主持人说话样本…',()=>setReference(sample.reference,'董卿 · 央视访谈近景'));
+}).catch(e=>message(e.message,true));
+$('alignTongue').onclick=()=>operation('正在对齐原声与普通话舌位…',async()=>{
+  const text=$('transcript').value.trim();
+  if(!text)throw Error('请填写与参考视频一致的普通话台词。');
+  const {poses,stepMs}=await json('/api/reference-tongue',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({text,reference:referenceId})});
+  for(const [i,f] of reference.frames.entries()){
+    if(f)f.tongue=poses[Math.min(poses.length-1,Math.max(0,Math.round(reference.times[i]/stepMs)))];
+  }
+  if(liveClock){liveClock.pause();liveClock=null;}
+  media=ref;track=reference;speech=false;$('back').hidden=true;ref.currentTime=0;
+  $('sourceLabel').textContent='参考视频 · 原声驱动舌位';syncMode();dirty=true;
+  message('原声舌位已对齐，播放可检查发音');
+});
+$('star').onclick=()=>operation('载入星云实测轨迹…',()=>setReference('xingyun','星云 Test3 · 无声采样'));
+$('ayang').onclick=()=>operation('载入形象…',async()=>{await character('ayang');message('阿央素材已就绪');});
+$('speak').onclick=()=>operation('正在合成语音并预测唇形…',async()=>{
+  const text=$('text').value.trim();if(!text)throw Error('请输入试读内容。');
+  resetMetrics(true);
+  const {id}=await json('/api/speech',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,reference:referenceId})});
+  const newTrack=await json('/data/'+id+'/track.json');
+  ref.pause();audio.src='/data/'+id+'/speech.mp3';media=audio;track=newTrack;speech=true;dirty=true;
+  $('sourceLabel').textContent='参考视频已暂停 · 当前由合成音频驱动';$('back').hidden=false;
+  syncMode();message('语音已就绪');await audio.play();
+});
+$('back').onclick=()=>operation('恢复视频轨迹…',async()=>setReference(referenceId,JSON.parse(localStorage.getItem('rigReference'))[1]));
+$('live').onclick=async()=>{
+  if(busy)return;
+  const text=$('text').value.trim();if(!text){message('请输入试读内容。',true);return;}
+  stopDemo();media.pause();resetMetrics(true);busy=true;message('正在连接实时语音…');
+  let active;
+  try{
+    active=await startStream(text,referenceId,neutral=>{
+      if(media!==active.clock)return;
+      track={neutral,frames:[],times:[],coverage:1};
+    },(sample,frames,stepMs)=>{
+      if(media!==active.clock)return;
+      for(const [i,frame] of frames.entries()){
+        track.times.push(sample/16+i*stepMs);track.frames.push(frame);
+      }
+      dirty=true;
+    });
+    liveClock=media=active.clock;speech=true;
+    track={neutral:reference.neutral,frames:[],times:[],coverage:1};previous=-1;
+    $('sourceLabel').textContent='MiniMax · 边合成边播放';$('back').hidden=false;syncMode();
+    busy=false;
+    const result=await active.read();
+    if(media===active.clock){
+      $('live').dataset.measurement=JSON.stringify(result);
+      dirty=true;
+      message('首包排定播放 '+durationLabel(result.firstAudio)+' · 缓冲中断 '+result.underruns+' 次');
+    }
+  }catch(e){if(e.name!=='AbortError'&&(!active||media===active.clock)){resetMetrics();message(e.message,true);}}
+  finally{busy=false;}
+};
+$('reset').onclick=()=>scene.reset();$('follow').onchange=()=>dirty=true;
+const examples=new Map(), phoneGroups=new Map();
+const voice=$('demoVoice');
+let language='zh-CN', group='', selected='', gestureStart=null, requestNumber=0;
+function setPhase(percent){$('phase').value=Math.min(100,Math.max(0,percent));}
+function stopDemo(){
+  requestNumber++;voice.pause();gestureStart=null;selected='';dirty=true;
+  $('syllable').hidden=true;$('articulationHint').textContent='';setPhase(0);
+  $('followVideo').setAttribute('aria-pressed','true');
+  for(const b of $('phoneCards').children)b.setAttribute('aria-pressed','false');
+}
+function renderCards(){
+  const groups=phoneGroups.get(language)||{};
+  $('phoneGroups').replaceChildren(...Object.keys(groups).map(name=>{
+    const b=document.createElement('button');b.textContent=language==='en-US'?({'元音':'Vowels · 元音','双元音':'Diphthongs · 双元音','辅音':'Consonants · 辅音'}[name]||name):name;b.setAttribute('aria-pressed',String(name===group));
+    b.onclick=()=>{group=name;renderCards();};return b;
+  }));
+  $('phoneCards').replaceChildren(...Object.entries(groups[group]||{}).map(([key,word])=>{
+    const b=document.createElement('button'),symbol=document.createElement('strong'),label=document.createElement('span');
+    b.dataset.phone=key;b.lang=language;symbol.textContent=language==='en-US'?'/'+key+'/':key;label.textContent=word;
+    b.append(symbol,label);b.setAttribute('aria-pressed',String(selected===key));
+    b.onclick=()=>playExample(key);return b;
+  }));
+}
+async function switchLanguage(tab){
+  stopDemo();language=tab.dataset.lang;group='';
+  for(const b of document.querySelectorAll('[data-lang]')){
+    b.setAttribute('aria-selected',String(b===tab));b.tabIndex=b===tab?0:-1;
+  }
+  $('phonePanel').setAttribute('aria-labelledby',tab.id);renderCards();
+  const lang=language;
+  try{
+    if(!phoneGroups.has(lang)){
+      const groups=await json('/api/articulation?language='+lang);
+      if(lang==='en-US'&&!Object.values(groups).some(items=>'θ' in items))
+        throw Error('当前服务尚未加载美式音标，请更新口型实验服务。');
+      phoneGroups.set(lang,groups);
+    }
+    if(language!==lang)return;
+    group=Object.keys(phoneGroups.get(lang))[0];renderCards();
+  }catch(e){if(lang===language)message(e.message,true);}
+}
+for(const b of document.querySelectorAll('[data-lang]')){
+  b.onclick=()=>switchLanguage(b);
+  b.onkeydown=e=>{
+    if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+    e.preventDefault();const other=e.key==='Home'?$('zhTab'):e.key==='End'?$('enTab'):b===$('zhTab')?$('enTab'):$('zhTab');
+    other.focus();other.click();
+  };
+}
+function activeExample(){return examples.get(language+'/'+selected);}
+async function playExample(key){
+  stopDemo();media.pause();selected=key;const ticket=requestNumber,id=language+'/'+key;
+  $('followVideo').setAttribute('aria-pressed','false');renderCards();
+  try{
+    if(!examples.has(id))examples.set(id,await json('/api/articulation/'+encodeURIComponent(key)+'?language='+language));
+    if(ticket!==requestNumber)return;
+    const demo=activeExample();voice.src=demo.audio;
+    $('articulationHint').textContent=demo.hint;$('syllable').hidden=false;gestureStart=performance.now();dirty=true;
+  }catch(e){if(ticket===requestNumber){stopDemo();message(e.message,true);}}
+}
+function inspectedGesture(now){
+  const example=activeExample();if(!example)return {};
+  if(!voice.paused)setPhase(100*voice.currentTime/(example.tongue.length*.02));
+  else if(gestureStart!==null){
+    setPhase((now-gestureStart)/18);
+    if(Number($('phase').value)>=100)gestureStart=null;
+  }
+  const sample=Number($('phase').value)/100*(example.tongue.length-1),i=Math.floor(sample);
+  const interpolate=poses=>poses[i].map((v,k)=>v+(poses[Math.min(i+1,poses.length-1)][k]-v)*(sample-i));
+  return {tongue:interpolate(example.tongue),lips:interpolate(example.lips)};
+}
+$('repeatGesture').onclick=()=>playExample(selected);
+$('hear').onclick=()=>{gestureStart=null;voice.currentTime=0;voice.play().catch(e=>message(e.message,true));dirty=true;};
+voice.onended=()=>{setPhase(100);dirty=true;};
+$('phase').oninput=()=>{voice.pause();gestureStart=null;dirty=true;};
+$('followVideo').onclick=stopDemo;
+function syncViewCards(){
+  const anatomy=$('cutaway').checked;
+  $('sectioned').closest('label').hidden=!anatomy;
+  $('sectioned').disabled=!anatomy;
+  $('tissues').disabled=!anatomy;
+  $('tissues').closest('label').title=(anatomy?'':'打开口腔解剖后可查看。')+'红色为颊肌，浅黄色为面神经颊支的示意走向。';
+  $('tissueKey').hidden=!anatomy||!$('tissues').checked;dirty=true;
+}
+for(const id of ['cutaway','wire','skin','sectioned','tongueGrid','tissues'])$(id).onchange=syncViewCards;
+syncViewCards();
+$('trace').onchange=()=>dirty=true;
+action.onseeked=action.onloadeddata=()=>dirty=true;
+function trace(f){
+  const c=$('traceCanvas'),rect=c.getBoundingClientRect();
+  c.width=Math.round(rect.width*devicePixelRatio);c.height=Math.round(rect.height*devicePixelRatio);
+  const ctx=c.getContext('2d');
+  if(!$('trace').checked||!f||!ref.videoWidth||speech)return;
+  const s=Math.min(c.width/ref.videoWidth,c.height/ref.videoHeight);
+  const w=s*ref.videoWidth,h=s*ref.videoHeight;
+  ctx.strokeStyle='#2cffe0';ctx.lineWidth=1.2*devicePixelRatio;
+  for(const offset of [0,20]){
+    ctx.beginPath();
+    for(let i=0;i<20;i++){
+      const p=f.p[offset+i],x=p.reduce((sum,v,k)=>sum+v*f.r[k],0);
+      const y=p.reduce((sum,v,k)=>sum+v*f.r[3+k],0);
+      const px=(c.width-w)/2+w*(f.origin[0]+f.scale*x),py=(c.height-h)/2+h*f.origin[1]+w*f.scale*y;
+      i?ctx.lineTo(px,py):ctx.moveTo(px,py);
+    }
+    ctx.closePath();ctx.stroke();
+  }
+}
+$('full').onclick=async()=>{try{document.fullscreenElement?await document.exitFullscreen():await document.documentElement.requestFullscreen();}catch(e){message(e.message,true);}};
+document.onfullscreenchange=()=>{$('full').textContent=document.fullscreenElement?'退出全屏':'全屏';dirty=true;};
+$('play').onclick=()=>{if(!track)return;if(media.paused){stopDemo();resetMetrics(true);media.play().catch(e=>{resetMetrics();message(e.message,true);});}else media.pause();};
+function stepFrame(direction){
+  if(!track?.times.length||liveClock===media)return;
+  stopDemo();media.pause();if(openingStart!==null)resetMetrics();
+  const times=track.times,i=lastFrame(times,media.currentTime*1000+.5);
+  media.currentTime=times[Math.max(0,Math.min(times.length-1,i+direction))]/1000;
+  dirty=true;
+}
+$('prevStep').onclick=()=>stepFrame(-1);$('step').onclick=()=>stepFrame(1);
+$('time').oninput=e=>{if(track&&Number.isFinite(media.duration)){media.currentTime=Number(e.target.value)*media.duration;dirty=true;}};
+function compare(){
+  $('comparison').hidden=!$('comparison').hidden;
+  $('compare').textContent=$('comparison').hidden?'显示对照':'收起对照';
+  if(!$('comparison').hidden&&!baselines.size){
+    const note=document.createElement('p');note.id='benchNote';$('comparison').append(note);
+    for(const [key,name] of Object.entries(names)){
+      const box=document.createElement('figure'),frame=document.createElement('div'),v=document.createElement('video'),label=document.createElement('figcaption');
+      label.textContent=name;v.src='/baseline/'+key;v.preload='metadata';v.muted=true;v.playsInline=true;
+      frame.append(v);box.append(frame,label);$('comparison').append(box);baselines.set(key,v);
+      if(key==='xingyun'){label.textContent+=' · 独立采样';}
+    }
+  }
+  if($('comparison').hidden)for(const v of baselines.values())v.pause();
+  syncMode();
+}
+$('compare').onclick=compare;
+new ResizeObserver(()=>dirty=true).observe($('mesh'));
+function interpolate(a,b,weight){
+  if(!a||!b||weight<=0)return a;
+  const blend=(p,q)=>p.map((v,j)=>v+(q[j]-v)*weight);
+  return {...a,expression:a.expression&&b.expression?blend(a.expression,b.expression):a.expression,tissue:a.tissue&&b.tissue?a.tissue.map((p,i)=>blend(p,b.tissue[i])):a.tissue,
+    tongue:a.tongue&&b.tongue?blend(a.tongue,b.tongue):a.tongue,p:a.p.map((p,i)=>blend(p,b.p[i])),r:blend(a.r,b.r),
+    origin:blend(a.origin,b.origin),scale:a.scale+(b.scale-a.scale)*weight};
+}
+for(const player of [ref,audio])player.addEventListener('ended',()=>{dirty=true;});
+let lastResting=false;
+function update(now=0){
+  requestAnimationFrame(update);
+  const live=liveClock!==null&&media===liveClock;
+  for(const id of ['prevStep','step','time','play'])$(id).disabled=busy||live;
+  if(!track?.frames.length||!profile)return;
+  const t=media.currentTime||0,videoFrame=!speech&&media===ref;
+  const presentedTime=videoFrame?(referencePTS??t):t;
+  const i=lastFrame(track.times,presentedTime*1000+.5);
+  $('prevStep').disabled=busy||live||i===0;
+  $('step').disabled=busy||live||i===track.times.length-1;
+  let target=null;
+  if(actionTrack&&profileId==='ayang'&&action.readyState>=2){
+    const when=presentedTime%action.duration;
+    if(!action.seeking&&Math.abs(action.currentTime-when)>(media.paused?.021:.12))action.currentTime=when;
+    if(media.paused||busy)action.pause();else if(action.paused)action.play().catch(()=>{});
+    // Sample the landmarks and the portrait pixels from the same presented
+    // frame, including seeks, pauses and wraparound at the end of the clip.
+    const stamp=actionPTS??action.currentTime;
+    const pose=actionTrack.frames[lastFrame(actionTrack.times,stamp*1000+.5)];
+    target={...pose,width:action.videoWidth,height:action.videoHeight,image:actionPTS===null?action:actionFrame};
+  }else action.pause();
+  const resting=Boolean(media.ended || (media.paused && (live || t<.001)));
+  if(i!==previous||dirty||!media.paused||gestureStart!==null||!voice.paused||resting!==lastResting){
+    lastResting=resting;
+    const span=track.times[i+1]-track.times[i],frac=span>0&&span<=100?Math.max(0,Math.min(1,(t*1000-track.times[i])/span)):0;
+    const sourceFrame=track.frames[i];
+    if(!speech&&sourceFrame&&sourceFrame.enamel===undefined&&ref.readyState>=2&&!ref.seeking){
+      sourceFrame.enamel=enamelCue(ref,sourceFrame);
+    }
+    const f=videoFrame?sourceFrame:interpolate(sourceFrame,track.frames[i+1],frac);
+    const demo=inspectedGesture(now);
+    const silent=speech&&f?.p.every((point,j)=>point.every((v,k)=>Math.abs(v-track.neutral[j][k])<1e-6));
+    const visibleOpening=scene.draw(f,track.neutral,profile,$('follow').checked,target,$('cutaway').checked,$('wire').checked,
+      demo.tongue,$('skin').checked,$('sectioned').checked,demo.lips,
+      (!videoFrame&&resting)||silent,$('tissues').checked,$('tongueGrid').checked,videoFrame);
+    if($('trace').checked||dirty)trace(f);
+    if(!media.paused&&openingStart!==null&&visibleOpening){
+      const elapsed=performance.now()-openingStart;
+      $('firstOpen').dataset.ms=Math.round(elapsed);
+      $('firstOpen').textContent=durationLabel(elapsed);openingStart=null;
+    }else if(media.ended&&openingStart!==null&&!busy){
+      $('firstOpen').textContent='未检测到';openingStart=null;
+    }
+    if(!media.paused){if(!intervalStart){intervalStart=now;}else{paint++;if(f&&i!==previous)inputCount++;}
+      if(now-intervalStart>=1000){
+        const scale=1000/(now-intervalStart);
+        $('renderRate').textContent=(paint*scale).toFixed(1);$('sampleRate').textContent=(inputCount*scale).toFixed(1);
+        $('rates').dataset.renderFps=(paint*scale).toFixed(1);$('rates').dataset.inputFps=(inputCount*scale).toFixed(1);
+        intervalStart=now;paint=inputCount=0;
+      }
+    }else{intervalStart=0;paint=inputCount=0;}
+    previous=i;dirty=false;
+    if(media.paused||now-lastStats>250){
+    lastStats=now;
+    const stats=[['有效跟踪',(track.coverage*100).toFixed(1)+'%'],['当前帧',(i+1)+' / '+track.frames.length],
+      ['唇面 / 口腔顶点',topology.vertices+' / '+topology.oralVertices],['头部偏航',speech?'语音模式':f?(Math.atan2(f.r[2],f.r[8])*180/Math.PI).toFixed(1)+'°':'跟踪丢失']];
+    $('stats').replaceChildren(...stats.flatMap(([k,v])=>{const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=v;return [dt,dd];}));
+    }
+  }
+  const duration=Number.isFinite(media.duration)?media.duration:track.times.at(-1)/1000;
+  $('clock').textContent=durationLabel(t*1000)+' / '+durationLabel(duration*1000);
+  $('clock').dataset.seconds=t;$('time').value=duration?t/duration:0;
+  $('play').textContent=media.paused?'播放':'暂停';
+  if(!speech&&referenceId==='demo'&&!$('comparison').hidden){
+    for(const [key,v] of baselines){
+      if(key==='xingyun'||v.readyState<1)continue;
+      if(Math.abs(v.currentTime-t)>(media.paused?.025:.14))v.currentTime=Math.min(t,v.duration);
+      if(media.paused)v.pause();else if(v.paused&&!v.ended)v.play().catch(()=>{});
+    }
+  }
+}
+update();
+operation('正在载入实验…',async()=>{
+  actionTrack=await json('/data/action/track.json');
+  action.src='/data/action/clip.mp4';action.loop=true;
+  try{await character(localStorage.getItem('rigProfile')||'ayang');}catch{await character('ayang');}
+  try{const saved=JSON.parse(localStorage.getItem('rigReference'));await setReference(...saved);}
+  catch{await setReference('demo','阿央 · 有声参考样片');}
+});

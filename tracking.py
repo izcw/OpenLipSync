@@ -1,0 +1,185 @@
+"""Measure lip contours and separate camera pose from expression."""
+from pathlib import Path
+import os
+import sys
+
+import cv2
+import numpy as np
+from speech_pose import articulations
+
+
+ROOT = Path(__file__).resolve().parents[2]
+MODELS = ROOT / 'experiments/musetalk15'
+sys.path.insert(0, str(MODELS / 'landmark-libs'))
+os.environ.setdefault('MPLCONFIGDIR', str(MODELS / 'mpl'))
+import mediapipe as mp
+
+OUTER = [61,185,40,39,37,0,267,269,270,409,291,375,321,405,314,17,84,181,91,146]
+INNER = [78,191,80,81,82,13,312,311,310,415,308,324,318,402,317,14,87,178,88,95]
+PERIORAL = [57, 287, 164, 18]  # lateral left/right, philtrum, below lower lip
+
+
+# FaceLandmarker names use the subject's left/right. Contour 0 (landmark
+# 61) is the subject's right, contour 10 (291) is the subject's left.
+EXPRESSIONS = ['mouthSmileRight','mouthSmileLeft','mouthFrownRight','mouthFrownLeft',
+               'mouthDimpleRight','mouthDimpleLeft','mouthPressRight','mouthPressLeft',
+               'mouthPucker','cheekPuff']
+
+def detector(video=False):
+    vision = mp.tasks.vision
+    return vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+        base_options=mp.tasks.BaseOptions(model_asset_buffer=(MODELS / 'face_landmarker.task').read_bytes()),
+        running_mode=vision.RunningMode.VIDEO if video else vision.RunningMode.IMAGE,
+        output_face_blendshapes=video, num_faces=1))
+
+
+def nasal_surface(face, lips, rotation):
+    from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
+    span = np.linalg.norm(lips[10] - lips[0])
+    head = (face[:468] - (lips[0]+lips[10])*.5) @ rotation / span
+    top = float(np.clip(-head[197, 1], .63, 1.1))
+    rows, cols = 45, 73
+    x, y = np.meshgrid(np.linspace(-1, 1, cols), np.linspace(-top, 0, rows))
+    depths = LinearNDInterpolator(head[:, :2], head[:, 2])(x, y)
+    missing = ~np.isfinite(depths)
+    if missing.any():
+        depths[missing] = NearestNDInterpolator(head[:, :2], head[:, 2])(x[missing], y[missing])
+    return dict(rows=rows, cols=cols, top=round(top, 5), depth=depths.round(5).ravel().tolist())
+
+
+def measure(model, img, timestamp=None, *, include_nose=False):
+    h, w = img.shape[:2]
+    small = cv2.resize(img, (round(w*min(1,960/max(w,h))), round(h*min(1,960/max(w,h)))))
+    frame = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(small, cv2.COLOR_BGR2RGB))
+    result = model.detect(frame) if timestamp is None else model.detect_for_video(frame,timestamp)
+    if not result.face_landmarks:
+        return None
+    face = np.array([[v.x*w,v.y*h,v.z*w] for v in result.face_landmarks[0]])
+    across = face[263] - face[33]
+    scale = np.linalg.norm(across)
+    x = across / scale
+    # Upper-face anchors keep the head orientation independent of jaw opening.
+    vertical = face[168] - face[10]
+    z = np.cross(x, vertical)
+    z /= max(1e-8, np.linalg.norm(z))
+    rotation = np.stack([x, np.cross(z,x), z], axis=1)
+    origin = face[168]
+    lips = face[OUTER + INNER]
+    local = ((lips-origin) @ rotation / scale)
+    skin = ((face[PERIORAL]-origin) @ rotation / scale)
+    expression={}
+    if include_nose:
+        expression['nasalSurface'] = nasal_surface(face, lips, rotation)
+    if result.face_blendshapes:
+        scores={category.category_name:category.score for category in result.face_blendshapes[0]}
+        expression['expression']=[round(float(scores.get(name,0.)),4) for name in EXPRESSIONS]
+    return dict(**expression,p=local.round(5).tolist(), skin=skin.round(5).tolist(), r=rotation.round(6).ravel().tolist(),
+                origin=(origin[:2]/[w,h]).round(6).tolist(), scale=round(scale/w,6))
+
+
+def gap(points):
+    return np.linalg.norm(points[25]-points[35]) / max(.001,np.linalg.norm(points[0]-points[10]))
+
+
+def summarize(frames):
+    valid = [f for f in frames if f]
+    if not valid:
+        raise ValueError('未检测到人脸，请选择面部清晰可见的视频。')
+    ordered = sorted(valid,key=lambda f:gap(np.array(f['p'])))
+    neutral = np.median([f['p'] for f in ordered[:max(1,len(ordered)//10)]],axis=0)
+    return neutral.round(5).tolist()
+
+
+def track(path):
+    cap = cv2.VideoCapture(str(path))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25
+    frames, times = [], []
+    try:
+        with detector(True) as model:
+            n = 0
+            while True:
+                ok, img = cap.read()
+                if not ok:
+                    break
+                t = cap.get(cv2.CAP_PROP_POS_MSEC)
+                if not np.isfinite(t) or (times and t<=times[-1]):
+                    t = max((times[-1]+1000/fps) if times else 0,n*1000/fps)
+                n += 1
+                if t > 180000:
+                    raise ValueError('单个实验视频最长 3 分钟，请截取需要分析的片段。')
+                if times and t-times[-1]<15:
+                    continue
+                times.append(round(t))
+                frames.append(measure(model,img,times[-1]))
+    finally:
+        cap.release()
+    neutral=summarize(frames)
+    valid=sorted((f for f in frames if f),key=lambda f:gap(np.array(f['p'])))
+    quiet=valid[:max(1,len(valid)//10)]
+    rest=np.median([f['skin'] for f in quiet],axis=0)
+    width=np.linalg.norm(np.subtract(neutral[0],neutral[10]))
+    for frame in valid:
+        delta=(frame.pop('skin')-rest)/max(width,.001)
+        frame['tissue']=np.clip(delta,-.20,.20).round(4).tolist()
+    return dict(frames=frames,times=times,neutral=neutral,perioralVersion=2,
+                width=img_width(path), coverage=round(sum(f is not None for f in frames)/len(frames),4))
+
+
+def img_width(path):
+    cap=cv2.VideoCapture(str(path))
+    width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    cap.release()
+    return width
+
+
+def train_speech(reference, pcm):
+    return train_recordings([(reference,pcm)])
+
+def train_recordings(recordings):
+    # Extract acoustics per take so no context window straddles a camera cut.
+    neutral=np.asarray(recordings[0][0]['neutral'])
+    target_width=np.linalg.norm(neutral[0]-neutral[10])
+    inputs,outputs=[],[]
+    for ref,audio in recordings:
+        ids=[i for i,f in enumerate(ref['frames']) if f and ref['times'][i]<len(audio)/32]
+        if len(ids)<12:
+            raise ValueError('有声参考中有效的人脸帧不足。')
+        inputs.append(articulations(audio,np.array(ref['times'])[ids]))
+        rest=np.asarray(ref['neutral'])
+        scale=target_width/max(.001,np.linalg.norm(rest[0]-rest[10]))
+        pts=np.asarray([ref['frames'][i]['p'] for i in ids])
+        outputs.append((neutral+(pts-rest)*scale).reshape(len(ids),-1))
+    x=np.concatenate(inputs)
+    poses=np.concatenate(outputs)
+    mean=x.mean(axis=0)
+    scale=np.maximum(x.std(axis=0),.001)
+    x=(x-mean)/scale
+    baseline=poses.mean(axis=0)
+    ridge=np.eye(x.shape[1])*len(x)*.03
+    weights=np.linalg.solve(x.T@x+ridge,x.T@(poses-baseline))
+    return dict(mean=mean,scale=scale,weights=weights,baseline=baseline,
+                neutral=neutral,lower=x.min(axis=0),upper=x.max(axis=0))
+
+
+def predict(pcm, fitted, step_ms=40):
+    times=np.arange(0,len(pcm)/32,step_ms)
+    if step_ms==20:
+        # Each phase uses its own 20 ms shifted audio windows and recurrent pass.
+        features=np.empty((len(times),len(fitted['mean'])))
+        features[::2]=articulations(pcm,times[::2])
+        if len(times)>1:
+            features[1::2]=articulations(pcm[640:],times[1::2]-20)
+    else:
+        features=articulations(pcm,times)
+    features=(features-fitted['mean'])/fitted['scale']
+    features=np.clip(features,fitted['lower']-.5,fitted['upper']+.5)
+    poses=(features@fitted['weights']+fitted['baseline']).reshape(-1,40,3)
+    neutral=fitted['neutral']
+    sound=np.frombuffer(pcm,dtype='<i2').astype(float)
+    frames=[]
+    for t,pose in zip(times,poses):
+        window=sound[int(t*16):int(t*16)+640]
+        if not len(window) or np.mean(window**2)<55**2:
+            pose=neutral
+        frames.append(dict(p=pose.round(5).tolist(),r=[1,0,0,0,1,0,0,0,1],origin=[.5,.5],scale=.3))
+    return dict(frames=frames,times=times.tolist(),neutral=neutral.tolist(),coverage=1)

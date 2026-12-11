@@ -1,0 +1,514 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import hashlib
+import base64
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import threading
+from functools import lru_cache
+import uuid
+
+import io
+import wave
+import american
+
+import cv2
+import numpy as np
+import requests
+import uvicorn
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from tracking import ROOT, detector, measure, predict, track, train_speech
+from mandarin import Pronunciation, gesture, lip_goal, REST_LIPS
+
+HERE = Path(__file__).resolve().parent
+STORE = ROOT/'output/口型网格实验'
+STORE.mkdir(parents=True, exist_ok=True)
+LIB = ROOT/'experiments/口型驱动对比/web'
+POSES = ROOT/'output/数字人动作/阿央/正面嘴型参考'
+FF = ROOT/'tools/ffmpeg/ffmpeg.exe'
+PORT = 18779
+KEY = os.environ.pop('MINIMAX_API_KEY','')
+LOCK = threading.Lock()
+SPEECH_LOCK = threading.Lock()
+app = FastAPI(docs_url=None,redoc_url=None)
+app.add_middleware(TrustedHostMiddleware,allowed_hosts=['localhost','127.0.0.1'])
+BASELINES = {name: LIB/(name+'.mp4') for name in ['dh-mini','gan','wav','muse']}
+BASELINES['latent'] = LIB/'latent.mp4'
+BASELINES['xingyun'] = ROOT/'output/数字人调试/原唇纹理对照/星云与阿央-整头说话对比.mp4'
+
+
+@app.middleware('http')
+async def local_posts(request:Request,call_next):
+    if request.method=='POST' and (request.headers.get('sec-fetch-site')=='cross-site' or
+        request.headers.get('origin') not in (None,'http://127.0.0.1:18779','http://localhost:18779')):
+        return JSONResponse({'detail':'仅接受实验页面的请求'},403)
+    return await call_next(request)
+
+
+def ff(args):
+    result=subprocess.run([str(FF),'-nostdin','-hide_banner','-loglevel','error','-y',*map(str,args)],
+                          capture_output=True,timeout=220)
+    if result.returncode:
+        raise ValueError('媒体解码失败，请使用可播放的视频或音频文件。')
+    return result.stdout
+
+
+def bundle(folder, src, audio=None):
+    args=['-i',src]
+    if audio:
+        args+=['-i',audio]
+    args+=['-map','0:v:0','-map',('1' if audio else '0')+':a:0?',
+           '-t','181','-vf',"scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1",
+           '-fps_mode','vfr','-c:v','libx264','-threads','2','-preset','veryfast','-crf','17',
+           '-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',folder/'clip.mp4']
+    ff(args)
+    data=track(folder/'clip.mp4')
+    try:
+        pcm=ff(['-i',folder/'clip.mp4','-vn','-ar','16000','-ac','1','-f','s16le','pipe:1'])
+    except ValueError:
+        pcm=b''
+    (folder/'audio.pcm').write_bytes(pcm)
+    data['hasAudio']=bool(len(pcm)>3200 and np.frombuffer(pcm,dtype='<i2').std()>10)
+    (folder/'track.json').write_text(json.dumps(data,separators=(',',':')),encoding='utf8')
+    if data['hasAudio'] and sum(f is not None for f in data['frames'])>=12:
+        save_fit(folder,data,pcm)
+
+
+def save_fit(folder, reference, pcm):
+    params=train_speech(reference,pcm)
+    tmp=folder/('fit-'+uuid.uuid4().hex+'.npz')
+    np.savez(tmp,**params)
+    tmp.replace(folder/'speech-fit.npz')
+
+
+def profile(folder, paths):
+    samples=[]
+    with detector() as model:
+        for path in paths:
+            img=cv2.imdecode(np.fromfile(str(path),np.uint8),cv2.IMREAD_COLOR)
+            if img is None:
+                raise ValueError('图片无法解码。')
+            h,w=img.shape[:2]
+            ratio=min(1,800/max(h,w))
+            img=cv2.resize(img,(round(w*ratio),round(h*ratio)),interpolation=cv2.INTER_AREA)
+            pose=measure(model,img,include_nose=not samples)
+            if not pose:
+                raise ValueError(f'第 {len(samples)+1} 张图片未检测到清晰人脸。')
+            name=f'sample-{len(samples)}.jpg'
+            cv2.imencode('.jpg',img,[cv2.IMWRITE_JPEG_QUALITY,96])[1].tofile(str(folder/name))
+            samples.append(dict(file=name,width=img.shape[1],height=img.shape[0],**pose))
+    (folder/'profile.json').write_text(json.dumps(samples,separators=(',',':')),encoding='utf8')
+
+
+def initialize():
+    def star_capture(folder):
+        # The archive puts Xingyun on the left and an earlier local render on the right.
+        # This capture contains no comparable reference audio.
+        source=folder/'xingyun.mp4'
+        ff(['-i',BASELINES['xingyun'],'-vf','crop=320:342:0:46','-an','-c:v','libx264','-crf','15',source])
+        bundle(folder,source)
+        source.unlink()
+    with LOCK:
+        for name,fn in [('ayang',lambda d:profile(d,sorted(POSES.glob('*.png')))),
+                        ('action',lambda d:bundle(d,LIB/'original.mp4')),
+                        ('xingyun',star_capture),
+                        ('demo',lambda d:bundle(d,LIB/'gan.mp4',LIB/'reply-audio.mp3'))]:
+            if not (STORE/name).exists():
+                with TemporaryDirectory(dir=STORE) as temp:
+                    staging=Path(temp)/name
+                    staging.mkdir()
+                    fn(staging)
+                    staging.rename(STORE/name)
+
+
+def resource(key):
+    if key not in ('ayang','demo','action','xingyun') and (len(key)!=32 or any(c not in '0123456789abcdef' for c in key)):
+        raise HTTPException(404)
+    return STORE/key
+
+
+def save_reference_tongue(path, motion, poses, text, source):
+    if not poses:
+        raise ValueError('原声中未找到可对齐的发音。')
+    for ms, frame in zip(motion['times'],motion['frames'],strict=True):
+        if frame:
+            frame['tongue']=poses[min(len(poses)-1,round(ms/20))]
+    motion.update(tongueSource=source,transcript=text)
+    tmp=path.with_suffix('.tongue.tmp')
+    tmp.write_text(json.dumps(motion,separators=(',',':')),encoding='utf8')
+    tmp.replace(path)
+
+
+@app.get('/data/{key}/{name}')
+def data(key:str,name:str):
+    allowed=name in ('clip.mp4','track.json','profile.json','speech.mp3') or (
+        name.startswith('sample-') and name.endswith('.jpg') and name[7:-4].isdigit())
+    path=resource(key)/name
+    if not allowed or not path.is_file():
+        raise HTTPException(404)
+    clip=path.parent/'clip.mp4'
+    if name=='profile.json':
+        with LOCK:
+            samples=json.loads(path.read_bytes())
+            if samples and 'nasalSurface' not in samples[0]:
+                photo=cv2.imdecode(np.fromfile(str(path.parent/'sample-0.jpg'),np.uint8),cv2.IMREAD_COLOR)
+                if photo is not None:
+                    with detector() as model:
+                        pose=measure(model,photo,include_nose=True)
+                    if pose:
+                        samples[0]['nasalSurface']=pose['nasalSurface']
+                        temp=path.with_suffix('.nose.tmp')
+                        temp.write_text(json.dumps(samples,separators=(',',':')),encoding='utf8')
+                        temp.replace(path)
+    if name=='track.json' and clip.is_file():
+        with LOCK:
+            saved=json.loads(path.read_bytes())
+            if saved.get('perioralVersion',0)<2:
+                measured=track(clip)
+                at_time=dict(zip(measured['times'],measured['frames']))
+                for t,frame in zip(saved['times'],saved['frames']):
+                    pose=at_time.get(t)
+                    if frame and pose:
+                        frame['tissue']=pose['tissue']
+                        if 'expression' in pose:
+                            frame['expression']=pose['expression']
+                saved['perioralVersion']=2
+                temp=path.with_suffix('.perioral.tmp')
+                temp.write_text(json.dumps(saved,separators=(',',':')),encoding='utf8')
+                temp.replace(path)
+            if saved.get('hasAudio') and not saved.get('tongueSource') and (path.parent/'audio.pcm').is_file():
+                try:
+                    run=subprocess.run([sys.executable,'-X','utf8',str(HERE/'reference_audio.py'),str(path.parent/'audio.pcm')],
+                                       capture_output=True,timeout=180,check=True)
+                    result=json.loads(run.stdout)
+                    save_reference_tongue(path,saved,result['poses'],result['text'],'asr' if result['text'] else 'no-speech')
+                except (subprocess.SubprocessError,ValueError,OSError):
+                    # Keep a video usable when the local recognizer is unavailable.
+                    return JSONResponse(dict(saved,tongueSource='unavailable'))
+    return FileResponse(path)
+
+
+@app.get('/baseline/{name}')
+def baseline(name:str):
+    path=STORE/'xingyun/clip.mp4' if name=='xingyun' else BASELINES.get(name)
+    if not path or not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path,media_type='video/mp4')
+
+
+@app.get('/api/tongue-poses')
+def tongue_poses():
+    return {key:gesture(phone) for key,phone in [('s','s'),('sh','s.'),('x','ɕ'),('g','k'),
+        ('l','l'),('j','tɕ'),('i','i'),('apical','i.'),('rest',''),('a','ɑ'),('o','o'),
+        ('u','u'),('ü','y'),('e','o-'),('n','n'),('ng','ŋ'),('z','ts'),('zh','ts.')]}
+
+
+@app.get('/api/tongue-examples')
+@lru_cache(maxsize=1)
+def tongue_examples():
+    examples={}
+    for key,text in [('l','勒'),('j','基'),('sh','诗')]:
+        guide=Pronunciation(text)
+        # Include the onset and release, trim the synthesizer's trailing pause.
+        samples=guide.poses[:guide.end+3].tolist()
+        examples[key]=[gesture(''),*samples,gesture('')]
+    return examples
+
+
+INITIALS=dict(zip('b p m f d t n l g k h j q x zh ch sh r z c s'.split(),'八坡摸发搭他拿勒哥科喝基七西知吃诗日资词思'))
+FINALS=dict(zip('a o e i u ü ê er ai ei ao ou ia ie ua uo üe iao iou uai uei an en in ün ang eng ing ong ian uan üan uen iang uang ueng iong'.split(),
+                '啊喔鹅衣乌迂欸儿爱诶熬欧呀耶蛙窝约腰优歪威安恩因晕昂亨英东烟弯冤温央汪翁雍'))
+FINALS.update({'-i（前）':'资','-i（后）':'知'})
+
+def articulation_hint(key):
+    if key in INITIALS:
+        groups=[
+            (('b','p','m'),'先合双唇。b、p 开唇释放，p 送气较强；m 持闭时气流经鼻腔。'),
+            (('f',),'下唇微向内收，让上门齿轻触下唇内缘，留窄缝。'),
+            (('d','t','n','l'),'舌尖抵上齿龈。d、t 解除闭塞，n 经鼻腔通气，l 保持舌尖接触、放松舌的两侧。'),
+            (('g','k','h'),'舌面后部靠近软腭。g、k 先闭塞再释放，h 保留摩擦所需的狭缝。'),
+            (('j','q','x'),'舌尖靠下齿背，舌面前部抬向硬腭。j、q 由接触转成窄缝，x 保持窄缝。'),
+            (('zh','ch','sh','r'),'舌尖向后上方抬起。zh、ch 先阻再放，sh、r 保留窄缝。'),
+            (('z','c','s'),'舌尖靠近上齿背。z、c 先闭塞再形成窄缝，s 保持窄缝。')]
+        return next(note for keys,note in groups if key in keys)
+    vowels={
+        'a':'下颌下降，双唇自然打开，舌位低。','o':'双唇收圆，舌面后部抬起，稳住单元音。',
+        'e':'嘴角自然舒展，舌位靠后、半高。','i':'开口窄，嘴角横展，舌尖靠下齿背，舌面前部抬高。',
+        'u':'双唇向前聚成小圆孔，舌面后部抬高。','ü':'舌位接近 i，维持舌面前高并收圆双唇。',
+        'ê':'唇形自然展开，舌面前部半低。','er':'自然开口，舌尖上卷或舌体收拢，形成卷舌色彩。',
+        '-i（前）':'延续 z、c、s 的舌尖前部位置，放松阻碍并发声。','-i（后）':'延续翘舌声母的舌尖后部位置，放松阻碍并发声。'}
+    if key in vowels:
+        return vowels[key]
+    if key.endswith('ng'):
+        return '从前面的元音滑入鼻韵尾。舌面后部抬向软腭，双唇随前一个元音渐收。'
+    if key.endswith('n'):
+        return '从前面的元音滑入鼻韵尾。舌尖接向上齿龈，舌面后部保持放松。'
+    return '依次滑过韵头、韵腹或韵尾，主元音占时较长。唇形与舌位在各目标之间连续移动。'
+
+@app.get('/api/articulation')
+def articulation_list(language:str="zh-CN"):
+    if language=="en-US":
+        return american.GROUPS
+    return {'声母例字':INITIALS,'韵母例字':FINALS}
+
+@app.get('/api/presenter-reference')
+def presenter_reference():
+    manifest=STORE/'播音校准.json'
+    if manifest.is_file():
+        sample=json.loads(manifest.read_text(encoding='utf8'))
+        folder=resource(sample['reference'])
+        if all((folder/name).is_file() for name in ('track.json','clip.mp4','speech-fit.npz')):
+            return sample
+    return {}
+
+@app.get('/api/articulation/{key}')
+@lru_cache(maxsize=80)
+def articulation(key:str,language:str="zh-CN"):
+    english=language=="en-US"
+    char=next((g[key] for g in american.GROUPS.values() if key in g),None) if english else INITIALS.get(key) or FINALS.get(key)
+    if not char:
+        raise HTTPException(404)
+    voice="en-us" if english else "cmn-eh" if key=='ê' else "cmn"
+    guide=Pronunciation(char,voice)
+    audio=io.BytesIO()
+    with wave.open(audio,'wb') as wav:
+        wav.setparams((1,2,guide.rate,0,'NONE',''))
+        wav.writeframes(guide.pcm)
+    return {'hint':american.HINTS.get(key,'') if english else articulation_hint(key),
+            'audio':'data:audio/wav;base64,'+base64.b64encode(audio.getvalue()).decode('ascii'),
+            'tongue':guide.poses.tolist(), 'lips':guide.lips.tolist()}
+
+
+def ingest(files, is_video):
+    if not files or (not is_video and not 2<=len(files)<=20):
+        raise HTTPException(400,'请选择 2 至 20 张形象照片，第一张为闭口正面照。')
+    try:
+        with TemporaryDirectory(dir=STORE) as tmp:
+            folder=Path(tmp)
+            paths=[]
+            digest=hashlib.sha256(b'video-v2-60hz' if is_video else b'profile-v1')
+            total=0
+            for i,upload in enumerate(files):
+                path=folder/f'input-{i}'
+                piece=hashlib.sha256()
+                with path.open('wb') as out:
+                    while chunk:=upload.file.read(1024**2):
+                        total+=len(chunk)
+                        if total>150*1024**2:
+                            raise HTTPException(413,'素材总大小超过 150 MB。')
+                        piece.update(chunk)
+                        out.write(chunk)
+                paths.append(path)
+                digest.update(piece.digest())
+            key=digest.hexdigest()[:32]
+            with LOCK:
+                if not (STORE/key).exists():
+                    stage=folder/'processed'
+                    stage.mkdir()
+                    if is_video:
+                        bundle(stage,paths[0])
+                    else:
+                        profile(stage,paths)
+                    stage.rename(STORE/key)
+            return {'id':key}
+    except (ValueError,cv2.error,subprocess.TimeoutExpired) as e:
+        raise HTTPException(422,str(e) if isinstance(e,ValueError) else '素材处理失败或超时。') from e
+
+
+@app.post('/api/reference')
+def reference(file:UploadFile=File()):
+    return ingest([file],True)
+
+
+@app.post('/api/profile')
+def train(files:list[UploadFile]=File()):
+    return ingest(files,False)
+
+
+class Speech(BaseModel):
+    text:str=Field(min_length=1,max_length=200)
+    reference:str='demo'
+
+
+class ReferenceTranscript(BaseModel):
+    text:str=Field(min_length=1,max_length=2400)
+    reference:str='demo'
+
+
+@app.post('/api/reference-tongue')
+def reference_tongue(body:ReferenceTranscript):
+    folder=resource(body.reference)
+    path=folder/'audio.pcm'
+    if not path.is_file() or not body.text.strip():
+        raise HTTPException(400,'请选择有声视频并填写原声台词。')
+    pcm=path.read_bytes()
+    if len(pcm)<3200 or np.frombuffer(pcm,dtype='<i2').std()<=10:
+        raise HTTPException(400,'这段参考视频没有可供对齐的原声。')
+    text=body.text.strip()
+    poses=Pronunciation(text).align(pcm,complete=True)
+    with LOCK:
+        motion=folder/'track.json'
+        save_reference_tongue(motion,json.loads(motion.read_bytes()),poses,text,'transcript')
+    return {'stepMs':20,'poses':poses}
+
+
+@app.post('/api/speech')
+def speech(body:Speech):
+    folder=resource(body.reference)
+    if not (folder/'audio.pcm').exists():
+        raise HTTPException(400,'请先选择有声参考视频。')
+    reference=json.loads((folder/'track.json').read_text())
+    if not reference['hasAudio'] or sum(f is not None for f in reference['frames'])<12:
+        raise HTTPException(400,'当前素材缺少足够的语音或人脸帧。')
+    text=body.text.strip()
+    if not text:
+        raise HTTPException(400,'试读内容为空。')
+    identity='\0'.join(['speech-2.8-turbo','Warm_Girl','rig-lstm-mandarin-v3',body.reference,text])
+    key=hashlib.sha256(identity.encode()).hexdigest()[:32]
+    with SPEECH_LOCK:
+        cached=STORE/key/'track.json'
+        if cached.exists():
+            motion=json.loads(cached.read_text(encoding='utf8'))
+            if motion.get('tongueVersion')!=4:
+                pcm=ff(['-i',cached.parent/'speech.mp3','-ar','16000','-ac','1','-f','s16le','pipe:1'])
+                align_tongue(motion,Pronunciation(text),pcm)
+                temp=cached.with_suffix('.tongue.tmp')
+                temp.write_text(json.dumps(motion,separators=(',',':')),encoding='utf8')
+                temp.replace(cached)
+            return {'id':key}
+        return synthesize(folder,reference,text,key)
+
+
+def align_tongue(motion,pronunciation,pcm):
+    for frame,tongue in zip(motion['frames'],pronunciation.align(pcm,complete=True),strict=True):
+        frame['tongue']=tongue
+    motion['tongueVersion']=4
+
+
+def synthesize(folder,reference,text,key):
+    if not KEY:
+        raise HTTPException(503,'MiniMax 凭据未配置。')
+    try:
+        with LOCK:
+            if not (folder/'speech-fit.npz').exists():
+                save_fit(folder,reference,(folder/'audio.pcm').read_bytes())
+        pronunciation=Pronunciation(text)
+        response=requests.post('https://api.minimax.cn/v1/t2a_v2',
+            headers={'Authorization':'Bearer '+KEY},
+            json={'model':'speech-2.8-turbo','text':text,'stream':False,
+                  'voice_setting':{'voice_id':'Chinese (Mandarin)_Warm_Girl'},
+                  'audio_setting':{'format':'mp3','sample_rate':32000,'channel':1}},timeout=75)
+        response.raise_for_status()
+        payload=response.json()
+        status=payload.get('base_resp',{}).get('status_code',0)
+        if status:
+            raise HTTPException(502,f'MiniMax 返回错误代码 {status}。')
+        audio=bytes.fromhex(payload['data']['audio'])
+        with TemporaryDirectory(dir=STORE) as tmp:
+            stage=Path(tmp)/'result'
+            stage.mkdir()
+            (stage/'speech.mp3').write_bytes(audio)
+            pcm=ff(['-i',stage/'speech.mp3','-ar','16000','-ac','1','-f','s16le','pipe:1'])
+            with np.load(folder/'speech-fit.npz',allow_pickle=False) as fitted:
+                motion=predict(pcm,fitted,20)
+            align_tongue(motion,pronunciation,pcm)
+            (stage/'track.json').write_text(json.dumps(motion,separators=(',',':')))
+            stage.rename(STORE/key)
+        return {'id':key}
+    except (FileNotFoundError,subprocess.CalledProcessError) as e:
+        raise HTTPException(503,'普通话音素词典加载失败，请检查实验依赖。') from e
+    except (requests.RequestException,ValueError,KeyError,subprocess.TimeoutExpired) as e:
+        raise HTTPException(502,'语音合成或解码失败，请检查网络、额度和凭据。') from e
+
+
+@app.post('/api/speech-stream')
+async def speech_stream(body:Speech):
+    folder=resource(body.reference)
+    if not KEY:
+        raise HTTPException(503,'MiniMax 凭据未配置。')
+    if not body.text.strip() or not (folder/'audio.pcm').is_file():
+        raise HTTPException(400,'请输入试读内容并选择有声参考。')
+    reference=json.loads((folder/'track.json').read_text())
+    if not reference['hasAudio'] or sum(f is not None for f in reference['frames'])<12:
+        raise HTTPException(400,'当前参考缺少有效语音或人脸帧。')
+    def prepare():
+        with LOCK:
+            if not (folder/'speech-fit.npz').exists():
+                save_fit(folder,reference,(folder/'audio.pcm').read_bytes())
+            with np.load(folder/'speech-fit.npz',allow_pickle=False) as fit:
+                return dict(fit)
+    try:
+        fitted,pronunciation=await asyncio.gather(asyncio.to_thread(prepare),
+                                                  asyncio.to_thread(Pronunciation,body.text.strip()))
+    except (FileNotFoundError,subprocess.SubprocessError) as e:
+        raise HTTPException(503,'普通话音素词典加载失败，请检查实验依赖。') from e
+    except ValueError as e:
+        raise HTTPException(422,'有声参考中的有效唇形不足。') from e
+    def line(data):
+        return json.dumps(data,separators=(',',':'))+'\n'
+    async def packets():
+        proc=None
+        try:
+            proc=await asyncio.create_subprocess_exec('node',str(LIB.parent/'bidi.mjs'),
+                stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
+                env={**os.environ,'MINIMAX_API_KEY':KEY},creationflags=subprocess.CREATE_NO_WINDOW,
+                limit=8*1024*1024)
+            proc.stdin.write((json.dumps({'text':body.text.strip()})+'\n').encode())
+            await proc.stdin.drain()
+            yield line({'neutral':fitted['neutral'].tolist()})
+            pcm=bytearray()
+            sent=0
+            packet_size=3840
+            while True:
+                raw=await asyncio.wait_for(proc.stdout.readline(),30)
+                if not raw: raise ValueError('音频流提前结束。')
+                event=json.loads(raw)
+                if 'error' in event: raise ValueError('MiniMax 流式语音请求失败。')
+                pcm.extend(base64.b64decode(event.get('pcm','')))
+                done=event.get('done')
+                # Retain two seconds of recurrent context and 240 ms of right context.
+                while len(pcm)-sent>=packet_size+7680 or (done and sent<len(pcm)):
+                    end=min(len(pcm),sent+packet_size)
+                    start=max(0,sent-64000)
+                    window=bytes(pcm[start:min(len(pcm),end+7680)])
+                    motion=await asyncio.to_thread(predict,window,fitted,20)
+                    offset=(sent-start)//640
+                    count=(end-sent+639)//640
+                    frames=motion['frames'][offset:offset+count]
+                    for frame,tongue in zip(frames,pronunciation.align(pcm[sent:end]),strict=True):
+                        frame['tongue']=tongue
+                    yield line({'start':sent//2,'pcm':base64.b64encode(pcm[sent:end]).decode(),
+                                'stepMs':20,'frames':frames})
+                    sent=end
+                    packet_size=7680
+                if done:
+                    if not sent:raise ValueError('语音服务返回空音频。')
+                    yield line({'done':True})
+                    break
+        except (ValueError,OSError,TimeoutError) as e:
+            yield line({'error':str(e) if isinstance(e,ValueError) else '语音流连接失败或超时。'})
+        finally:
+            if proc:
+                if proc.returncode is None:
+                    try:proc.kill()
+                    except ProcessLookupError:pass
+                await proc.wait()
+    return StreamingResponse(packets(),media_type='application/x-ndjson',
+                             headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
+
+
+app.mount('/',StaticFiles(directory=HERE/'web',html=True))
+if __name__=='__main__':
+    initialize()
+    if KEY:
+        from speech_pose import encoder
+        encoder()
+    uvicorn.run(app,host='127.0.0.1',port=PORT,access_log=False)

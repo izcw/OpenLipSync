@@ -1,0 +1,59 @@
+// Schedule PCM on the audio output clock. Any network underrun holds the matching pose.
+export async function startStream(text,reference,onNeutral,onBlock){
+  const context=new AudioContext(),abort=new AbortController(),segments=[];
+  const started=performance.now();
+  let ended=false,stopped=false,firstAudio=null,underruns=0,poseCount=0;
+  const clock={
+    get currentTime(){
+      const now=context.currentTime;
+      for(let i=segments.length-1;i>=0;i--){
+        const s=segments[i];
+        if(now>=s.at)return s.offset+Math.min(s.duration,now-s.at);
+      }
+      return 0;
+    },
+    get duration(){const s=segments.at(-1);return s?s.offset+s.duration:0;},
+    get ended(){return ended&&!stopped&&clock.currentTime>=clock.duration;},
+    get paused(){return stopped||(ended&&clock.currentTime>=clock.duration);},
+    pause(){stopped=true;abort.abort();if(context.state!=='closed')context.close().catch(()=>{});}
+  };
+  try{await context.resume();}catch(e){clock.pause();throw e;}
+  async function read(){
+    try{
+      const res=await fetch('/api/speech-stream',{method:'POST',signal:abort.signal,
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({text,reference})});
+      if(!res.ok)throw Error((await res.json()).detail||'语音请求失败。');
+      const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let pending='';
+      while(true){
+        const packet=await reader.read();
+        if(packet.done)break;
+        pending+=packet.value;
+        const lines=pending.split('\n');pending=lines.pop();
+        for(const line of lines){
+          const item=JSON.parse(line);
+          if(item.error)throw Error(item.error);
+          if(item.neutral)onNeutral(item.neutral);
+          if(item.done){ended=true;continue;}
+          if(!item.pcm)continue;
+          const bytes=Uint8Array.from(atob(item.pcm),c=>c.charCodeAt(0));
+          const pcm=new Int16Array(bytes.buffer),buffer=context.createBuffer(1,pcm.length,16000);
+          const floats=buffer.getChannelData(0);
+          for(let i=0;i<pcm.length;i++)floats[i]=pcm[i]/32768;
+          const last=segments.at(-1),prevEnd=last?last.at+last.duration:0;
+          if(last&&prevEnd<context.currentTime)underruns++;
+          const at=Math.max(prevEnd,context.currentTime+(last?.012:.09));
+          const source=context.createBufferSource();source.buffer=buffer;source.connect(context.destination);
+          onBlock(item.start,item.frames,item.stepMs);
+          poseCount+=item.frames.length;
+          segments.push({at,offset:item.start/16000,duration:buffer.duration});
+          source.start(at);
+          if(firstAudio===null)firstAudio=Math.round(performance.now()-started+(at-context.currentTime)*1000);
+        }
+      }
+      if(!ended||!segments.length)throw Error('语音流未完整返回。');
+      return {firstAudio,underruns,blocks:segments.length,duration:clock.duration,poseCount};
+    }catch(e){clock.pause();throw e;}
+  }
+  return {clock,read};
+}
