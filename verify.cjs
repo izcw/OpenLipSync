@@ -171,7 +171,8 @@ fs.mkdirSync(out,{recursive:true});
           const peak=Math.max(...observed.slice(1,10).map((v,i)=>observed[19-i]-v));
           for(let j=1;j<10;j++){
             const refGap=Math.max(0,observed[20-j]-observed[j]);
-            if(peak>=.068)maxApertureError=Math.max(maxApertureError,Math.abs(portrait[20-j]-portrait[j]-refGap));
+            if(.65*peak+.35*(observed[15]-observed[5])>=.085)
+              maxApertureError=Math.max(maxApertureError,Math.abs(portrait[20-j]-portrait[j]-refGap));
             else if(portrait[20-j]-portrait[j]>peak+.012)throw Error('闭唇过渡出现过大开口');
             for(const k of [j,20-j])maxThicknessError=Math.max(maxThicknessError,norm(
               out[k].map((v,d)=>v-out[k+20][d]-(plate.p[k][d]-plate.p[k+20][d]))));

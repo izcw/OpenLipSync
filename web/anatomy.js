@@ -511,6 +511,9 @@ export function oralRenderer(gl){
       // sits in the lower lip's shadow. Keep the dissection evenly lit.
       float apertureLight=mix(.13,.88,smoothstep(.025,.18,opening));
       ambient*=mix(apertureLight*(1.-.32*enamel*joint.x),1.,inspection);
+      // Buccal enamel receives progressively less light behind the canines.
+      float posterior=smoothstep(.18,.49,position.z)*smoothstep(.18,.37,abs(position.x));
+      ambient*=1.-(1.-inspection)*enamel*posterior*mix(.58,.82,joint.x);
       if(joint.y==2. || joint.y==3.)light=.91;
       vec3 albedo=pigment;
       cheekCoord=vec3(position.zy,joint.y==4.?showAnatomy:0.);
