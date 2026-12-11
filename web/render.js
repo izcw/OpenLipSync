@@ -566,7 +566,9 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
       const cropWeight=nose?.profile ? .10 : .68;
       const crop=above&&nasalMask ? cropWeight*nasalMask*(above+.055*Math.expm1(-above/.055)) : 0;
       const sampleY=fixedY+crop;
-      const nasalWeight=nasalMask*smoothStep(clip((-sampleY-.12)/.14,0,1));
+      // Let the first skin rings travel with the vermilion. Pinning them to the
+      // resting philtrum can pull them across the moving Cupid's bow.
+      const nasalWeight=nasalMask*smoothStep(clip(t/.45,0,1))*smoothStep(clip((-sampleY-.12)/.14,0,1));
       let nasalZ=0;
       if(nasalWeight){
         nasalZ=nasalDepth(nose,fixedX,sampleY);
@@ -592,15 +594,14 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
         let v=skin?outer[k]+(border+margin[k]-outer[k])*t+clip(muscle[k],-.12*size,.12*size)*spread:
           inner[k]+(outer[k]-inner[k])*t;
         if(!skin&&!back&&lipRoll){
-          if(k===1)v+=vertical*size*.020*lipRoll*section*lobe*(.50+rounding)*pad;
+          // The in-plane roll must taper in the same coordinate as the
+          // contour interpolation, or the last lip rings overshoot the rim.
+          if(k===1)v+=vertical*Math.min(size*.020,.16*Math.abs(outer[1]-inner[1]))*
+            lipRoll*(4*t*(1-t))*lobe*(.50+rounding)*pad;
           if(k===2)v-=size*.038*lipRoll*rounding*lobe*lobe*(1-t);
         }
         if(k===2&&!skin)v+=section*(back?rearDepth:-fullness);
-        if(nasalWeight){
-          const fixed=base[k]+margin[k]*t+(border-base[k])*t;
-          const target=k===2?c[2]+size*nasalZ:fixed;
-          v+=(target-v)*nasalWeight;
-        }
+        if(k===2&&nasalWeight)v+=(c[2]+size*nasalZ-v)*nasalWeight;
         if(textureUV&&k===1)v+=size*crop;
         for(let d=0;d<3;d++)out[offset+d]+=v*axes[k][d];
       }
