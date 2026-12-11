@@ -37,7 +37,27 @@ fs.mkdirSync(out,{recursive:true});
       });
     });
     assert.ok(contact,'Resting upper and lower inner contours should meet in 3-D');
-    await page.locator('#mesh').screenshot({path:path.join(out,'静息-正面.png')});
+    await page.waitForFunction(()=>document.querySelector('#action').readyState>=2);
+    const idleMesh=page.locator('#mesh');
+    const closed=await idleMesh.screenshot({path:path.join(out,'静息-正面.png')});
+    if(process.argv.includes('--nose')){
+      for(const [name,radians] of [['正面',0],['四分之三面',Math.PI/4],['侧面',Math.PI/2]]){
+        await page.locator('#reset').click();
+        await idleMesh.scrollIntoViewIfNeeded();
+        const box=await idleMesh.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
+        await page.mouse.move(x,y);await page.mouse.down();
+        await page.mouse.move(x+radians/.012,y);await page.mouse.up();
+        await idleMesh.screenshot({path:path.join(out,'阿央鼻形-'+name+'.png')});
+      }
+      return;
+    }
+    await page.locator('#tongueGrid').uncheck();
+    assert.ok(closed.equals(await idleMesh.screenshot()),'初始闭口时，舌体网格应被嘴唇完全遮住');
+    await page.locator('#tongueGrid').check();
+    await page.locator('#result').screenshot({path:path.join(out,'静息-人物合成.png')});
+    await page.locator('#step').click();await page.locator('#prevStep').click();
+    await page.waitForFunction(()=>!document.querySelector('#ref').seeking&&document.querySelector('#ref').currentTime<.001);
+    assert.ok(!closed.equals(await idleMesh.screenshot()),'手动回到第零帧应还原参考视频的实际口形');
     for(const [seconds,label] of [[.35,'350 ms'],[1,'1000 ms'],[1.25,'1.25 s'],[0,'0 ms']]){
       await page.locator('#ref').evaluate((video,t)=>{video.currentTime=t;},seconds);
       await page.waitForFunction(want=>document.querySelector('#clock').textContent.startsWith(want+' / '),label);
@@ -129,7 +149,7 @@ fs.mkdirSync(out,{recursive:true});
     assert.ok(skinPixels>0,'Measured skin movement must reach the final portrait with stationary lips');
     if(process.argv.includes('--placement')){
       const result=await page.evaluate(async()=>{
-        const {retarget,referenceContour,expressionContour,stage}=await import('./render.js');
+        const {retarget,referenceContour,portraitContour,expressionContour,stage}=await import('./render.js');
         const [action,source,samples]=await Promise.all(['action/track.json','demo/track.json','ayang/profile.json']
           .map(async path=>(await fetch('/data/'+path)).json()));
         const norm=v=>Math.hypot(...v);
@@ -138,14 +158,24 @@ fs.mkdirSync(out,{recursive:true});
           return p.slice(20).map(q=>(-(q[0]-p[0][0])*x[1]+(q[1]-p[0][1])*x[0])/(xy*w));
         };
         let priorError=0,referenceError=0;
-        let maxWidth=0,maxCenter=0,maxTilt=0;
+        let maxWidth=0,maxCenter=0,maxTilt=0,maxApertureError=0,maxThicknessError=0;
         for(let i=0;i<action.frames.length;i++){
           const plate=action.frames[i],drive=source.frames[i];if(!plate||!drive)continue;
-          const out=retarget(drive.p,source.neutral,plate.p,samples);
+          const out=portraitContour(drive.p,source.neutral,plate.p,samples);
           const observed=seam(drive.p);
           const error=p=>Math.max(...seam(p).map((y,k)=>Math.abs(y-observed[k])));
-          priorError=Math.max(priorError,error(expressionContour(out,drive,source.neutral,plate.p)));
+          const prior=retarget(drive.p,source.neutral,plate.p,samples);
+          priorError=Math.max(priorError,error(expressionContour(prior,drive,source.neutral,plate.p)));
           referenceError=Math.max(referenceError,error(referenceContour(drive.p,source.neutral,plate.p,samples)));
+          const portrait=seam(out);
+          const peak=Math.max(...observed.slice(1,10).map((v,i)=>observed[19-i]-v));
+          for(let j=1;j<10;j++){
+            const refGap=Math.max(0,observed[20-j]-observed[j]);
+            if(peak>=.068)maxApertureError=Math.max(maxApertureError,Math.abs(portrait[20-j]-portrait[j]-refGap));
+            else if(portrait[20-j]-portrait[j]>peak+.012)throw Error('闭唇过渡出现过大开口');
+            for(const k of [j,20-j])maxThicknessError=Math.max(maxThicknessError,norm(
+              out[k].map((v,d)=>v-out[k+20][d]-(plate.p[k][d]-plate.p[k+20][d]))));
+          }
           const project=p=>[0,3].map(k=>plate.r[k]*p[0]+plate.r[k+1]*p[1]+plate.r[k+2]*p[2]);
           const endpoints=p=>[project(p[0]),project(p[10])];
           const span=([a,b])=>[b[0]-a[0],b[1]-a[1]];
@@ -160,7 +190,47 @@ fs.mkdirSync(out,{recursive:true});
         try{
           const scene=stage(...cs,()=>{}),sample=samples[0];
           sample.image=new Image();sample.image.src='/data/ayang/'+sample.file;await sample.image.decode();
+          for(const [w,h] of [[216,242],[864,968]]){
+            const image=document.createElement('canvas');image.width=w;image.height=h;
+            image.getContext('2d').drawImage(sample.image,0,0,w,h);
+            const target={...sample,width:w,height:h,image};
+            scene.draw(source.frames[25],source.neutral,[target],false,target,false,false,null,true,false,null,false,false,false,true);
+            const portraitGL=cs[1].getContext('webgl');
+            if(cs[1].width!==w||cs[1].height!==h||portraitGL.getError()!==portraitGL.NO_ERROR)
+              throw Error('人物合成原生像素检查失败 '+w+'×'+h);
+          }
           c.setPointerCapture=()=>{};
+          function orbitProjection(dx,dy){
+            scene.reset();c.onpointerdown({clientX:0,clientY:0,pointerId:1});
+            c.onpointermove({clientX:dx,clientY:dy});c.onpointerup();
+            scene.draw(source.frames[25],source.neutral,[sample],false,sample,true,false);
+            const program=gl.getParameter(gl.CURRENT_PROGRAM);
+            return gl.getUniform(program,gl.getUniformLocation(program,'projection'));
+          }
+          // Read the actual oral mesh's projected depth axis after dragging.
+          if(orbitProjection(30,0)[8]>=0||orbitProjection(0,-30)[9]>=0||orbitProjection(0,30)[9]<=0)
+            throw Error('左右或上下拖拽的旋转方向错误');
+          // Inspect actual GPU draws through the mouth opening on both canvases.
+          const oralDraws=cs.map(el=>{
+            const ctx=el.getContext('webgl'),draw=ctx.drawElements.bind(ctx);
+            const count={geometry:0};
+            ctx.drawElements=(...args)=>{
+              if(ctx.isEnabled(ctx.STENCIL_TEST)){
+                const program=ctx.getParameter(ctx.CURRENT_PROGRAM);
+                const texture=ctx.getUniformLocation(program,'textured');
+                if(texture&&ctx.getUniform(program,texture)>.5)throw Error('口腔出现纹理绘制');
+                if(ctx.getUniformLocation(program,'projection'))count.geometry++;
+              }
+              draw(...args);
+            };
+            return count;
+          });
+          for(const dx of [0,-112,112]){
+            scene.reset();c.onpointerdown({clientX:0,clientY:0,pointerId:1});
+            c.onpointermove({clientX:dx,clientY:0});c.onpointerup();
+            scene.draw(source.frames[25],source.neutral,[sample],false,sample,false,false,null,true,false,null,false,false,false,true);
+          }
+          if(oralDraws.some(count=>!count.geometry))throw Error('预览或人物合成缺少三维口腔');
           for(const [width,height] of [[320,240],[240,320]]){
             c.style.width=width+'px';c.style.height=height+'px';
             for(const anatomy of [false,true])for(const pitch of [-.8,0,.8])for(let side=0;side<8;side++){
@@ -180,11 +250,12 @@ fs.mkdirSync(out,{recursive:true});
             }
           }
         }finally{for(const el of cs){el.getContext('webgl').getExtension('WEBGL_lose_context')?.loseContext();el.remove();}}
-        return {frames:action.frames.length,maxWidth,maxCenter,maxTilt,views,minMargin,priorError,referenceError};
+        return {frames:action.frames.length,maxWidth,maxCenter,maxTilt,views,minMargin,priorError,referenceError,maxApertureError,maxThicknessError};
       });
       console.log('投影与旋转留白',result);
-      assert.ok(result.maxWidth<=1.06&&result.maxCenter<1e-5&&result.maxTilt<1e-5);
+      assert.ok(Math.abs(result.maxWidth-1)<1e-5&&result.maxCenter<1e-5&&result.maxTilt<1e-5);
       assert.ok(result.referenceError<.005&&result.referenceError<result.priorError);
+      assert.ok(result.maxApertureError<.001&&result.maxThicknessError<.0001);
       assert.ok(result.minMargin>.05);
       // Capture the real reference player, mesh and composited canvas at the
       // same presentation timestamps, with the mouth centred in each crop.
@@ -245,6 +316,12 @@ fs.mkdirSync(out,{recursive:true});
       await page.mouse.move(box.x+24+pixels,box.y+box.height*.55+vertical);await page.mouse.up();
     };
     await page.locator('#follow').uncheck();
+    await page.locator('#ref').evaluate(async v=>{
+      const shown=new Promise(r=>v.requestVideoFrameCallback(r));
+      v.currentTime=1.001;await shown;
+    });
+    await orbit(-116);await inspect('参考驱动-侧面口腔');await page.locator('#reset').click();
+    await page.locator('#ref').evaluate(v=>{v.currentTime=0;});
     const noseProjection=await page.evaluate(async()=>{
       const [profile]=await (await fetch('/data/ayang/profile.json')).json();
       const n=profile.nasalSurface;
@@ -421,7 +498,7 @@ fs.mkdirSync(out,{recursive:true});
         assert.equal(await centerRuns(),1,'张口时背面应完整封闭');
         await page.locator('#reset').click();await orbit(120);await inspect('张口-侧面');
         await page.locator('#reset').click();
-        await orbit(3,-89);
+        await orbit(-3,-89);
         await page.mouse.wheel(0,-420);await inspect('张口-内唇缘仰视');
         assert.equal(await centerRuns(),1,'仰视时口腔前庭、下唇和截面应连续遮挡背景');
         await page.locator('#tongueGrid').check();

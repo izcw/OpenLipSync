@@ -1,4 +1,4 @@
-import {stage,topology,enamelCue} from './render.js';
+import {stage,topology} from './render.js';
 import {startStream} from './stream.js';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
@@ -22,6 +22,9 @@ function resetMetrics(start=false){
 }
 const actionFrame=document.createElement('canvas'),actionPixels=actionFrame.getContext('2d',{alpha:false});
 let referencePTS=null;
+let referenceIdle=true;
+ref.addEventListener('play',()=>{referenceIdle=false;dirty=true;});
+ref.addEventListener('seeking',()=>{if(ref.currentTime>0){referenceIdle=false;dirty=true;}});
 if(ref.requestVideoFrameCallback){
   const presented=(_,meta)=>{
     referencePTS=meta.mediaTime;dirty=true;
@@ -66,6 +69,11 @@ async function character(id){
     const image=new Image();image.src='/data/'+id+'/'+s.file;await image.decode();return {...s,image};
   }));
   if(id==='ayang'){
+    // Profile silhouette from the side reference, sampled every two image
+    // pixels above the nasal base. The frontal mouth is about 29 px wide.
+    if(loaded[0].nasalSurface)loaded[0].nasalSurface.profile={
+      step:2/29,baseBehindLip:1/29,relief:[0,3,6,7,7,6,4,3,1,0,0].map(px=>px/29)
+    };
     const lips=new Image();lips.src=new URL('./materials/ayang-lips.webp',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
@@ -79,7 +87,7 @@ async function setReference(id,label){
   const data=await json('/data/'+id+'/track.json');audio.pause();ref.pause();
   reference=track=data;referenceId=id;speech=false;media=ref;
   $('transcript').value=data.transcript||'';
-  referencePTS=null;ref.src='/data/'+id+'/clip.mp4';ref.load();dirty=true;previous=-1;
+  referenceIdle=true;referencePTS=null;ref.src='/data/'+id+'/clip.mp4';ref.load();dirty=true;previous=-1;
   $('sourceLabel').textContent=label;$('back').hidden=true;
   localStorage.setItem('rigReference',JSON.stringify([id,label]));
   const cues={asr:'按原声识别的普通话驱动舌位',transcript:'按校对台词驱动舌位',
@@ -279,12 +287,13 @@ $('play').onclick=()=>{if(!track)return;if(media.paused){stopDemo();resetMetrics
 function stepFrame(direction){
   if(!track?.times.length||liveClock===media)return;
   stopDemo();media.pause();if(openingStart!==null)resetMetrics();
+  if(media===ref)referenceIdle=false;
   const times=track.times,i=lastFrame(times,media.currentTime*1000+.5);
   media.currentTime=times[Math.max(0,Math.min(times.length-1,i+direction))]/1000;
   dirty=true;
 }
 $('prevStep').onclick=()=>stepFrame(-1);$('step').onclick=()=>stepFrame(1);
-$('time').oninput=e=>{if(track&&Number.isFinite(media.duration)){media.currentTime=Number(e.target.value)*media.duration;dirty=true;}};
+$('time').oninput=e=>{if(track&&Number.isFinite(media.duration)){if(media===ref)referenceIdle=false;media.currentTime=Number(e.target.value)*media.duration;dirty=true;}};
 function compare(){
   $('comparison').hidden=!$('comparison').hidden;
   $('compare').textContent=$('comparison').hidden?'显示对照':'收起对照';
@@ -324,7 +333,13 @@ function update(now=0){
   let target=null;
   if(actionTrack&&profileId==='ayang'&&action.readyState>=2){
     const when=presentedTime%action.duration;
-    if(!action.seeking&&Math.abs(action.currentTime-when)>(media.paused?.021:.12))action.currentTime=when;
+    if(media.paused){
+      const times=actionTrack.times,index=lastFrame(times,when*1000+.5);
+      // Seeking to an exact frame boundary can decode the preceding frame.
+      const seek=(times[index]+(times[index+1]??action.duration*1000))/2000;
+      if(!action.seeking&&lastFrame(times,(actionPTS??action.currentTime)*1000+.5)!==index&&
+        Math.abs(action.currentTime-seek)>.0001)action.currentTime=seek;
+    }else if(!action.seeking&&Math.abs(action.currentTime-when)>.12)action.currentTime=when;
     if(media.paused||busy)action.pause();else if(action.paused)action.play().catch(()=>{});
     // Sample the landmarks and the portrait pixels from the same presented
     // frame, including seeks, pauses and wraparound at the end of the clip.
@@ -332,20 +347,17 @@ function update(now=0){
     const pose=actionTrack.frames[lastFrame(actionTrack.times,stamp*1000+.5)];
     target={...pose,width:action.videoWidth,height:action.videoHeight,image:actionPTS===null?action:actionFrame};
   }else action.pause();
-  const resting=Boolean(media.ended || (media.paused && (live || t<.001)));
+  const resting=Boolean(media.ended || (media.paused && (videoFrame?referenceIdle:live||t<.001)));
   if(i!==previous||dirty||!media.paused||gestureStart!==null||!voice.paused||resting!==lastResting){
     lastResting=resting;
     const span=track.times[i+1]-track.times[i],frac=span>0&&span<=100?Math.max(0,Math.min(1,(t*1000-track.times[i])/span)):0;
     const sourceFrame=track.frames[i];
-    if(!speech&&sourceFrame&&sourceFrame.enamel===undefined&&ref.readyState>=2&&!ref.seeking){
-      sourceFrame.enamel=enamelCue(ref,sourceFrame);
-    }
     const f=videoFrame?sourceFrame:interpolate(sourceFrame,track.frames[i+1],frac);
     const demo=inspectedGesture(now);
     const silent=speech&&f?.p.every((point,j)=>point.every((v,k)=>Math.abs(v-track.neutral[j][k])<1e-6));
     const visibleOpening=scene.draw(f,track.neutral,profile,$('follow').checked,target,$('cutaway').checked,$('wire').checked,
       demo.tongue,$('skin').checked,$('sectioned').checked,demo.lips,
-      (!videoFrame&&resting)||silent,$('tissues').checked,$('tongueGrid').checked,videoFrame);
+      resting||silent,$('tissues').checked,$('tongueGrid').checked,videoFrame);
     if($('trace').checked||dirty)trace(f);
     if(!media.paused&&openingStart!==null&&visibleOpening){
       const elapsed=performance.now()-openingStart;

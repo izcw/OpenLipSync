@@ -8,7 +8,6 @@ const len = a=>Math.hypot(...a);
 const smoothStep=t=>t*t*(3-2*t);
 const clip=(v,a,b)=>Math.max(a,Math.min(b,v));
 const width=p=>len(diff(p[10],p[0]));
-const opening=p=>len(diff(p[25],p[35]))/width(p);
 function apertureProfile(p){
   const scale=width(p);
   return [2,3,4,5,6,7,8].map(i=>(p[40-i][1]-p[20+i][1])/scale);
@@ -117,14 +116,14 @@ function lipAxes(points){
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 // Transport expression in the current actor's lip axes. Source head motion,
 // absolute size and commissure tilt are already present in the target video.
-export function retarget(frame,neutral,actor,samples){
+export function retarget(frame,neutral,actor,samples,anchorWidth=false){
   const rest=lipAxes(neutral),source=lipAxes(frame),target=lipAxes(actor);
   if(!rest||!source||!target)return actor;
   const relative=source.size/rest.size-1;
   const identity=samples[0].p,neutralWidth=Math.max(.001,width(identity));
   const widths=samples.map(s=>width(s.p)/neutralWidth);
   const limit=relative>0?clip(Math.max(...widths)-1,.05,.14):clip(1-Math.min(...widths),.10,.29);
-  const stretch=limit*Math.tanh(relative/limit);
+  const stretch=anchorWidth?0:limit*Math.tanh(relative/limit);
   const driven=actor.map((p,i)=>{
     const from=diff(neutral[i],rest.center),to=diff(frame[i],source.center);
     const x=dot(diff(p,target.center),target.axis[0]);
@@ -189,46 +188,83 @@ export function referenceContour(frame,neutral,base,samples){
     return [target.center[0]+cos*x-sin*y,target.center[1]+sin*x+cos*y,q[2]];
   });
 }
+// Follow the observed lip contact and aperture in the target's lip axes.
+// Preserve the plate's seam shape, depth and vermilion thickness.
+export function portraitContour(frame,neutral,base,samples){
+  const out=retarget(frame,neutral,base,samples,true);
+  const from=lipAxes(frame),rest=lipAxes(neutral),target=lipAxes(out);
+  if(!from||!rest||!target)return base;
+  let peakGap=0;
+  for(let i=1;i<10;i++){
+    const u=20+i,l=40-i;
+    const gap=Math.max(0,dot(diff(frame[l],frame[u]),from.axis[1])/from.size);
+    peakGap=Math.max(peakGap,gap);
+    const seam=(p,axes)=>dot(diff(mix(p[u],p[l],.40),axes.center),axes.axis[1])/axes.size;
+    const motion=seam(frame,from)-seam(neutral,rest);
+    const center=mix(base[u],base[l],.40);
+    const opening=gap<=.38?gap:.38+.12*Math.tanh((gap-.38)/.12);
+    const shift=.045*Math.tanh(motion/.07);
+    // Bring the two rims into actual 3-D contact also in a profile view.
+    const contact=1-smoothStep(clip(gap/.055,0,1));
+    const line=mix(out[u],out[l],.40);
+    for(const [index,share] of [[u,-.40],[l,.60]]){
+      const p=mix(out[index],line,contact);
+      const dy=dot(diff(center,p),target.axis[1])+target.size*(shift+share*opening);
+      for(let k=0;k<3;k++){
+        const next=p[k]+target.axis[1][k]*dy;
+        out[index-20][k]=next+base[index-20][k]-base[index][k];
+        out[index][k]=next;
+      }
+    }
+  }
+  // Near contact, a one-pixel dark slit can read as a much wider mouth.
+  // Ease into the actor's own closed seam as the last visible gap disappears.
+  const release=smoothStep(clip((peakGap-.026)/.042,0,1));
+  if(release===1)return out;
+  const closed=apertureProfile(base).every(g=>Math.abs(g)<.012)?base:closedContour(base);
+  return release===0?closed:out.map((p,i)=>mix(closed[i],p,release));
+}
 function uv(p,s){
   const q=rotate(p,s.r);
   return [s.origin[0]+s.scale*q[0],s.origin[1]+s.scale*s.width/s.height*q[1]];
 }
-// Sample the inside of the lips at native resolution. A narrow bright,
-// low-chroma band helps distinguish visible enamel from an equally open vowel.
-const probe=document.createElement('canvas');
-probe.width=40;probe.height=20;
-const probeContext=probe.getContext('2d',{willReadFrequently:true});
-export function enamelCue(image,pose){
-  if(!pose||!image||opening(pose.p)<.025)return 0;
-  const w=image.videoWidth||image.naturalWidth,h=image.videoHeight||image.naturalHeight;
-  if(!w||!h)return undefined;
-  const source={...pose,width:w,height:h};
-  const points=pose.p.slice(20).map(p=>uv(p,source)).map(([x,y])=>[x*w,y*h]);
-  const left=Math.min(...points.map(p=>p[0])),top=Math.min(...points.map(p=>p[1]));
-  const width=Math.max(1,...points.map(p=>p[0]-left)),height=Math.max(1,...points.map(p=>p[1]-top));
-  probeContext.drawImage(image,left,top,width,height,0,0,40,20);
-  const {data}=probeContext.getImageData(0,0,40,20);
-  const bands=[[],[],[]],lip=[];
-  const sample=(x,y)=>{
-    const k=4*(clip(Math.floor((y-top)*20/height),0,19)*40+clip(Math.floor((x-left)*40/width),0,39));
-    return [data[k],data[k+1],data[k+2]];
-  };
-  for(let i=2;i<=8;i++){
-    const upper=points[i],lower=points[20-i];
-    lip.push(sample(upper[0],top)[0]);
-    for(const [band,t] of [.18,.5,.82].entries()){
-      const [x,y]=mix(upper,lower,t);
-      bands[band].push(sample(x,y));
+// Estimate the native edge spread of the upper lip. The median of five
+// transects rejects a specular highlight or a single compression block.
+const lipProbe=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+const opticalWidths=new WeakMap();
+function lipEdgeSpread(s){
+  const last=opticalWidths.get(s.image),now=performance.now();
+  if(last&&last.width===s.width&&last.height===s.height&&now-last.time<750)return last.sigma;
+  const pixel=p=>{const [u,v]=uv(p,s);return [u*s.width,v*s.height];};
+  const centers=s.p.slice(3,8).map(pixel);
+  const span=len(diff(pixel(s.p[0]),pixel(s.p[10])));
+  const radius=clip(Math.round(span*.09),3,12);
+  const x=Math.floor(Math.min(...centers.map(p=>p[0])))-1,y=Math.floor(Math.min(...centers.map(p=>p[1])))-radius;
+  const w=Math.ceil(Math.max(...centers.map(p=>p[0])))-x+2,h=Math.ceil(Math.max(...centers.map(p=>p[1])))-y+radius+2;
+  lipProbe.canvas.width=w;lipProbe.canvas.height=h;
+  lipProbe.drawImage(s.image,-x,-y);
+  const rgba=lipProbe.getImageData(0,0,w,h).data,estimates=[];
+  for(const [cx,cy] of centers){
+    const gradients=[];
+    let k=4*((Math.round(cy)-y-radius)*w+Math.round(cx)-x);
+    for(let i=0;i<2*radius;i++,k+=4*w){
+      gradients.push(Math.max(0,rgba[k+1]-rgba[k+4*w+1]));
+    }
+    const peak=Math.max(...gradients),j=gradients.indexOf(peak);
+    if(peak>=3){
+      let area=peak;
+      for(const dir of [-1,1])for(let n=j+dir;gradients[n]>peak*.12;n+=dir)area+=gradients[n];
+      estimates.push(clip(area/(2.5066*peak),.4,2.8));
     }
   }
-  const exposure=Math.max(48,lip.sort((a,b)=>a-b)[3]);
-  pose.oralBands=bands.flatMap(row=>[0,1,2].map(k=>row.map(c=>c[k]).sort((a,b)=>a-b)[3]/exposure));
-  // A bright band above a darker cavity is evidence of enamel even in warm
-  // lighting. A uniformly pink interior should not select a toothy sample.
-  const [r,g,b,,centreG]=pose.oralBands;
-  const chroma=Math.min(g,b)/Math.max(.06,r);
-  const band=smoothStep(clip((g-centreG-.022)/.25,0,1))*clip((chroma-.43)/.21,0,1);
-  return Math.max(band,smoothStep(clip((chroma-.62)/.25,0,1))*smoothStep(clip((g-.35)/.35,0,1)));
+  estimates.sort((a,b)=>a-b);
+  // Linear sampling and the multisampled rim already soften by a fraction
+  // of a source pixel. Apply only the remaining blur to synthetic detail.
+  const measured=estimates[Math.floor(estimates.length/2)]??.8;
+  let sigma=clip(Math.sqrt(Math.max(0,measured*measured-.45*.45)),.3,clip(span*.018,.5,2.4));
+  if(last&&last.width===s.width&&last.height===s.height)sigma=.7*last.sigma+.3*sigma;
+  opticalWidths.set(s.image,{time:now,width:s.width,height:s.height,sigma});
+  return sigma;
 }
 function webgl(canvas) {
   const gl=canvas.getContext('webgl',{alpha:false,antialias:true,stencil:true,depth:true,preserveDrawingBuffer:true});
@@ -236,15 +272,22 @@ function webgl(canvas) {
   const program=gl.createProgram();
   for(const [type,src] of [[gl.VERTEX_SHADER,`
     attribute vec3 pos,lipMap; attribute vec2 uvA,uvB; varying vec2 a,b; varying float depth,feather,lipWeight; uniform float perimeter;uniform mediump float pointSize;varying float tone;
-    varying float cavityRow;
-    void main(){gl_Position=vec4(pos,1.);gl_PointSize=pointSize;tone=uvB.y;a=uvA;b=lipMap.x>0.?lipMap.xy:uvB;lipWeight=lipMap.z;depth=pos.z;feather=perimeter>.5?uvB.x:1.;cavityRow=lipMap.x<0.?lipMap.y:-1.;}`],
+    void main(){gl_Position=vec4(pos,1.);gl_PointSize=pointSize;tone=uvB.y;a=uvA;b=lipMap.x>0.?lipMap.xy:uvB;lipWeight=lipMap.z;depth=pos.z;feather=perimeter>.5?uvB.x:1.;}`],
     [gl.FRAGMENT_SHADER,`precision mediump float;
     varying vec2 a,b; varying float depth,feather,lipWeight; uniform vec3 color;
-    varying float tone,cavityRow;uniform vec3 oralGain[3];uniform float sculpt;uniform mediump float pointSize;uniform float textured,blend;uniform sampler2D texA,texB;
-    void main(){vec3 c=textured>.5?texture2D(texA,a).rgb:color*(.95-.36*depth);
+    varying float tone;uniform float sculpt;uniform mediump float pointSize;uniform float textured,blend;uniform sampler2D texA,texB;
+    uniform vec2 opticalStep;
+    void main(){
+    if(opticalStep.x>0.){
+      vec3 sum=vec3(0.);
+      for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){
+        float weight=(x==0?6.:x==-1||x==1?4.:1.)*(y==0?6.:y==-1||y==1?4.:1.)/256.;
+        sum+=weight*texture2D(texA,a+vec2(float(x),float(y))*opticalStep).rgb;
+      }
+      gl_FragColor=vec4(sum,1.-smoothstep(.65,1.,length(2.*a-1.)));return;
+    }
+    vec3 c=textured>.5?texture2D(texA,a).rgb:color*(.95-.36*depth);
     if(blend>0.)c=mix(c,texture2D(texB,b).rgb,blend);
-    if(cavityRow>=0.)c*=mix(mix(oralGain[0],oralGain[1],smoothstep(.18,.50,cavityRow)),
-                                oralGain[2],smoothstep(.50,.82,cavityRow));
     if(lipWeight>.0){
       vec3 fine=texture2D(texB,b).rgb-texture2D(texB,b,3.).rgb;
       c+=clamp(dot(fine,vec3(.299,.587,.114)),-.035,.035)*.55*lipWeight;
@@ -260,7 +303,7 @@ function webgl(canvas) {
   gl.useProgram(program);
   const data=gl.createBuffer();
   const lipAttribute=gl.getAttribLocation(program,'lipMap');
-  let lipBuffer,oralRowBuffer;
+  let lipBuffer;
   const input=[['pos',3,0],['uvA',2,12],['uvB',2,20]].map(([name,n,offset])=>[gl.getAttribLocation(program,name),n,offset]);
   function bind(){
     gl.useProgram(program);gl.bindBuffer(gl.ARRAY_BUFFER,data);
@@ -274,11 +317,14 @@ function webgl(canvas) {
   const uniforms=Object.fromEntries(['texA','texB','textured','blend','color','perimeter','sculpt','pointSize'].map(k=>[k,un(k)]));
   gl.uniform1i(uniforms.texA,0);gl.uniform1i(uniforms.texB,1);
   const indices=new Map(),textures=new WeakMap();
+  let opticalTexture;
+  const opticalStep=un('opticalStep');
   const blank=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,blank);
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,255,255,255]));
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
   function texture(image,unit,mipmap=false){
     gl.activeTexture(gl.TEXTURE0+unit);
+    if(image&&image===opticalTexture){gl.bindTexture(gl.TEXTURE_2D,image);return;}
     if(!image){gl.bindTexture(gl.TEXTURE_2D,blank);return;}
     if(!textures.has(image)){
       const tex=gl.createTexture();textures.set(image,tex);gl.bindTexture(gl.TEXTURE_2D,tex);
@@ -308,15 +354,41 @@ function webgl(canvas) {
       gl.enable(gl.STENCIL_TEST);gl.stencilFunc(mode===1?gl.ALWAYS:gl.EQUAL,1,255);
       gl.stencilOp(gl.KEEP,gl.KEEP,mode===1?gl.REPLACE:gl.KEEP);
     },
-    clear(color){
+    clear(color,source=null){
       uploadedVideo=null;bind();
       const size=canvas.getBoundingClientRect(),d=Math.min(devicePixelRatio,2);
-      const w=Math.max(1,Math.round(size.width*d)),h=Math.max(1,Math.round(size.height*d));
+      const w=source?.width||Math.max(1,Math.round(size.width*d)),h=source?.height||Math.max(1,Math.round(size.height*d));
       if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
       gl.viewport(0,0,w,h);gl.clearColor(...color,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT|gl.STENCIL_BUFFER_BIT);
     },
     vertices(array){bind();gl.bufferData(gl.ARRAY_BUFFER,array instanceof Float32Array?array:new Float32Array(array),gl.DYNAMIC_DRAW);},
-    draw(ids,color,imA=null,imB=imA,blend=0,wire=false,feather=false,sculpt=false,pointSize=1,lipImage=null,oralGain=null){
+    matchAperture(surface,sigma){
+      const xs=[],ys=[];
+      for(let i=0;i<N;i+=4){
+        const k=i*7;
+        xs.push((surface[k]+1)*canvas.width*.5);ys.push((surface[k+1]+1)*canvas.height*.5);
+      }
+      const pad=3*Math.ceil(sigma);
+      const x=Math.max(0,Math.floor(Math.min(...xs))-pad),y=Math.max(0,Math.floor(Math.min(...ys))-pad);
+      const w=Math.min(canvas.width,Math.ceil(Math.max(...xs))+pad)-x,h=Math.min(canvas.height,Math.ceil(Math.max(...ys))+pad)-y;
+      if(w<2||h<2)return;
+      gl.activeTexture(gl.TEXTURE0);
+      if(!opticalTexture){
+        opticalTexture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,opticalTexture);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      }else gl.bindTexture(gl.TEXTURE_2D,opticalTexture);
+      gl.copyTexImage2D(gl.TEXTURE_2D,0,gl.RGB,x,y,w,h,0);
+      this.vertices([[0,0],[1,0],[0,1],[1,1]].flatMap(([u,v])=>[
+        2*(x+w*u)/canvas.width-1,2*(y+h*v)/canvas.height-1,0,u,v,0,0]));
+      gl.uniform2f(opticalStep,sigma/w,sigma/h);
+      gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+      this.draw(quad,[1,1,1],opticalTexture);
+      gl.disable(gl.BLEND);gl.uniform2f(opticalStep,0,0);
+    },
+    draw(ids,color,imA=null,imB=imA,blend=0,wire=false,feather=false,sculpt=false,pointSize=1,lipImage=null){
       if(!indices.has(ids)){const buf=gl.createBuffer();indices.set(ids,buf);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,buf);
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(ids),gl.STATIC_DRAW);}
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,indices.get(ids));
@@ -327,16 +399,6 @@ function webgl(canvas) {
           gl.bufferData(gl.ARRAY_BUFFER,lipMaterialUV(),gl.STATIC_DRAW);
         }else gl.bindBuffer(gl.ARRAY_BUFFER,lipBuffer);
         gl.enableVertexAttribArray(lipAttribute);gl.vertexAttribPointer(lipAttribute,3,gl.FLOAT,false,0,0);
-      }else if(oralGain){
-        if(!oralRowBuffer){
-          // Opposite aperture vertices are paired by the cavity triangles.
-          const rows=new Float32Array(N*3);
-          for(let i=0;i<N;i++){rows[i*3]=-1;rows[i*3+1]=i===0||i===N/2?.5:Number(i>N/2);}
-          oralRowBuffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,oralRowBuffer);
-          gl.bufferData(gl.ARRAY_BUFFER,rows,gl.STATIC_DRAW);
-        }else gl.bindBuffer(gl.ARRAY_BUFFER,oralRowBuffer);
-        gl.enableVertexAttribArray(lipAttribute);gl.vertexAttribPointer(lipAttribute,3,gl.FLOAT,false,0,0);
-        gl.uniform3fv(un('oralGain[0]'),oralGain);
       }else{
         gl.disableVertexAttribArray(lipAttribute);gl.vertexAttrib3f(lipAttribute,0,0,0);
       }
@@ -382,6 +444,29 @@ function nasalDepth(nose,x,y){
   const k=row*nose.cols+col,dx=u-col,dy=v-row,d=nose.depth;
   return (1-dy)*(d[k]*(1-dx)+d[k+1]*dx)+dy*(d[k+nose.cols]*(1-dx)+d[k+nose.cols+1]*dx);
 }
+const noseBases=new WeakMap();
+function profileRelief(profile,height){
+  const {step,relief}=profile;
+  const u=clip(height/step,0,relief.length-1),i=Math.round(u),t=u-i;
+  // Quadratic interpolation rounds the silhouette through the sampled tip.
+  return .5*(.5-t)**2*relief[Math.max(0,i-1)]+(.75-t*t)*relief[i]+
+    .5*(.5+t)**2*relief[Math.min(i+1,relief.length-1)];
+}
+function noseBaseY(nose){
+  if(!noseBases.has(nose)){
+    // Find where the central profile turns forward above the philtrum.
+    const step=nose.top/(nose.rows-1);
+    let base=-.29,steepest=0;
+    for(let row=1;row<nose.rows;row++){
+      const y=row*step-nose.top;
+      if(y<-.55||y>-.14)continue;
+      const rise=nasalDepth(nose,0,y)-nasalDepth(nose,0,y-step);
+      if(rise>steepest){steepest=rise;base=y;}
+    }
+    noseBases.set(nose,base);
+  }
+  return noseBases.get(nose);
+}
 function orbitRadius(lips,rest,local,cutaway,oralOrigin){
   const pivot=cutaway?[oralOrigin[0],oralOrigin[1]+.07,oralOrigin[2]+.63]:[0,0,.095];
   let radius=1.05;
@@ -399,8 +484,12 @@ function orbitRadius(lips,rest,local,cutaway,oralOrigin){
 // Sample the cubic contours once per angular column. Project directly into the reusable GPU upload.
 // Front and rear surfaces share their boundary vertices. The outer skin patch
 // follows cheek pull, perioral compression and jaw descent, with a fixed border.
-function fillSurface(out,points,rest,project,material,tissueMotion,expression=null,nose=null,rim=null,textureUV=false){
+function fillSurface(out,points,rest,project,material,tissueMotion,expression=null,nose=null,rim=null,textureUV=false,lipRoll=0){
   const c=mid(rest),size=width(rest),o=project([0,0,0]);
+  const baseY=nose?noseBaseY(nose):0;
+  const attachmentY=baseY+.06;
+  const centerAttachment=nose?.profile?nasalDepth(nose,0,attachmentY):0;
+  const upperLipDepth=(rest[5][2]-c[2])/size;
   const axes=[[1,0,0],[0,1,0],[0,0,1]].map(p=>diff(project(p),o));
   const jaw=diff(points[35],rest[35]),upper=diff(points[5],rest[5]);
   const corners=[diff(points[0],rest[0]),diff(points[10],rest[10])];
@@ -410,7 +499,7 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
     const theta=2*Math.PI*i/N,side=-Math.cos(theta),vertical=-Math.sin(theta);
     const lobe=Math.abs(vertical),lower=vertical>0;
     const tissue=clip(len(diff(inner,outer))/size,.045,.26)*size;
-    const fullness=Math.min(tissue*(lower?.24:.21),.024*size)*lobe;
+    const fullness=Math.min(tissue*(lower?.24:.21),.024*size)*lobe*(1+.40*lipRoll);
     const rearDepth=size*(.032+.095*lobe);
     const corner=corners[side<0?0:1], cheek=side*side, jawWeight=Math.max(0,vertical);
     const margin=skinMargin(side,vertical,size,Boolean(rim));
@@ -446,15 +535,34 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
       const spread=skin?t*(1-t)*(1-t):0;
       const fixedY=((rim?outer:base)[1]+margin[1]*t-c[1])/size;
       const fixedX=((rim?outer:base)[0]+margin[0]*t-c[0])/size;
-      // End the sample at the nasal base, then close it with the existing
-      // perimeter wall. Absorb the extra display margin in the surrounding
-      // skin; slope at the cut is one, retaining the native underside profile.
+      // Match source scale from the upper lip to the nasal attachment.
+      // Limit the sampled underside only above the attachment.
       const nasalMask=skin&&nose?smoothStep(clip((.81-Math.abs(fixedX))/.26,0,1)):0;
-      const edgeY=((rim?outer:base)[1]+margin[1]-c[1])/size;
-      const crop=nasalMask*Math.max(0,-.305-edgeY)*(1-(1-t)**1.5);
+      const above=Math.max(0,baseY-fixedY);
+      // Retain a finite sampling slope near the superior border so one row
+      // of dark nostril pixels cannot stretch into a long vertical streak.
+      const cropWeight=nose?.profile ? .10 : .68;
+      const crop=above&&nasalMask ? cropWeight*nasalMask*(above+.055*Math.expm1(-above/.055)) : 0;
       const sampleY=fixedY+crop;
       const nasalWeight=nasalMask*smoothStep(clip((-sampleY-.12)/.14,0,1));
-      const nasalZ=nasalWeight?nasalDepth(nose,fixedX,sampleY):0;
+      let nasalZ=0;
+      if(nasalWeight){
+        nasalZ=nasalDepth(nose,fixedX,sampleY);
+        // Preserve the attachment at the philtrum. Reduce only the forward
+        // relief of the tip and wings relative to that column's nasal base.
+        const attachment=nasalDepth(nose,fixedX,attachmentY);
+        const forwardRelief=Math.max(0,attachment-nasalZ);
+        const blend=smoothStep(clip((baseY+.06-sampleY)/.10,0,1));
+        if(nose.profile&&forwardRelief>0){
+          // Keep the measured alar shape across each row, with its central
+          // projection constrained by the character's side silhouette.
+          const centerRelief=centerAttachment-nasalDepth(nose,0,sampleY);
+          const depth=profileRelief(nose.profile,attachmentY-fixedY);
+          const targetZ=upperLipDepth+nose.profile.baseBehindLip-depth;
+          const scale=clip((centerAttachment-targetZ)/Math.max(.03,centerRelief),0,1);
+          nasalZ+=(1-scale)*forwardRelief*blend;
+        }else nasalZ+=.44*forwardRelief*blend;
+      }
       const offset=(j*N+i)*7;
       out[offset]=o[0];out[offset+1]=o[1];out[offset+2]=o[2];
       for(let k=0;k<3;k++){
@@ -475,50 +583,21 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
         out[offset+5]=envelope;
         // Both surfaces meet at the same value and tangent at the wet line.
         const rimLight=.85+.15*smoothStep(clip(ringT/.45,0,1));
-        out[offset+6]=skin?1:back?rimLight-.20*section:rimLight-.035*section;
+        if(lipRoll&&!skin&&!back){
+          // Light rolls over the lower lip and falls away into the wet line.
+          // Both the light and the displacement fade out at the commissures.
+          const rollLight=(lower?.10:-.045)*section-.24*(1-smoothStep(clip(ringT/.52,0,1)));
+          out[offset+6]=1+rollLight*lipRoll*lobe;
+        }else out[offset+6]=skin?1:back?rimLight-.20*section:rimLight-.035*section;
       }
     }
   }
-}
-function selectOralSample(dst,base,samples,frame){
-  const normalizedWidth=width(dst)/width(base);
-  // Match the distribution of the aperture. Rounded vowels and a wide
-  // smile can have the same central gap but reveal very different teeth.
-  const targetShape=apertureProfile(dst);
-  const rank=samples.map(a=>{
-    if(!a.aperture)a.aperture=apertureProfile(a.p);
-    if(a.enamel===undefined)a.enamel=enamelCue(a.image,a);
-    const shapeError=targetShape.reduce((sum,v,i)=>sum+Math.abs(v-a.aperture[i]),0)/targetShape.length;
-    const exposureError=frame.enamel===undefined?0:Math.abs(frame.enamel-a.enamel);
-    const bandError=frame.oralBands&&a.oralBands?
-      frame.oralBands.reduce((sum,x,i)=>sum+Math.abs(x-a.oralBands[i]),0)/9:0;
-    const closedPhoto=frame.oralBands&&targetShape[3]>.045&&a.aperture[3]<.022?.30:0;
-    return {a,d:shapeError+.16*Math.abs(normalizedWidth-width(a.p)/width(base))+.40*exposureError+.20*bandError+closedPhoto};
-  }).sort((a,b)=>a.d-b.d);
-  const [first,second=first]=rank;
-  for(const {a} of [first,second])if(!a.inner)a.inner=Array.from({length:N},(_,i)=>uv(curve(a.p,i,20),a));
-  const weight=first.d**2/(first.d**2+second.d**2+1e-8);
-  const gain=frame.oralBands&&first.a.oralBands&&second.a.oralBands?frame.oralBands.map((v,i)=>{
-    const observed=first.a.oralBands[i]*(1-weight)+second.a.oralBands[i]*weight;
-    return clip(v/Math.max(.06,observed),.47,1.15);
-  }):null;
-  return {first:first.a,second:second.a,weight,gain};
-}
-function paintOralSample(renderer,inside,boundary,{first,second,weight,gain}){
-  for(let i=0;i<N;i++){
-    const j=i*7;
-    inside[j]=boundary[j];inside[j+1]=boundary[j+1];inside[j+2]=boundary[j+2];
-    inside.set(first.inner[i],j+3);inside.set(second.inner[i],j+5);
-  }
-  renderer.vertices(inside);
-  renderer.draw(cavity,[1,1,1],first.image,second.image,weight,false,false,false,1,null,gain);
 }
 export function stage(meshCanvas,actorCanvas,invalidate){
   const mesh=webgl(meshCanvas),actor=webgl(actorCanvas);
   let yaw=0,pitch=0,zoom=1,drag=null;
   const cachedUV=new WeakMap(),specimenUV=new WeakMap();
   const surface=new Float32Array(topology.vertices*7),view=new Float32Array(surface.length);
-  const inside=new Float32Array(N*7);
   const cover=new Float32Array((sectionRings*N+1)*7);
   const lining=new Float32Array((liningSteps+1)*N*7);
   function nativeCoordinates(sample,specimen=false){
@@ -536,17 +615,16 @@ export function stage(meshCanvas,actorCanvas,invalidate){
   meshCanvas.onpointerup=meshCanvas.onpointercancel=()=>{drag=null;};
   meshCanvas.onpointermove=e=>{
     if(!drag)return;
-    yaw+=(e.clientX-drag[0])*.012;pitch=clip(pitch+(e.clientY-drag[1])*.012,-1.5,1.5);
+    yaw-=(e.clientX-drag[0])*.012;pitch=clip(pitch+(e.clientY-drag[1])*.012,-1.5,1.5);
     drag=[e.clientX,e.clientY];invalidate();
   };
   meshCanvas.addEventListener('wheel',e=>{e.preventDefault();zoom=clip(zoom*Math.exp(-e.deltaY*.001),.45,3);invalidate();},{passive:false});
   return {
     reset(){yaw=pitch=0;zoom=1;invalidate();},
     draw(frame,neutral,samples,follow,action,cutaway=false,wire=false,inspectTongue=null,showSkin=true,sectioned=false,inspectLips=null,resting=false,tissues=false,tongueGrid=true,referenceVideo=false){
-      mesh.clear([.041,.085,.10]);actor.clear([.91,.93,.92]);
-      const s=action||samples[0], ar=actorCanvas.width/actorCanvas.height;
-      const h=Math.min(1,ar*s.height/s.width),w=h*s.width/s.height/ar;
-      const pos=uv=>[(uv[0]*2-1)*w,(1-uv[1]*2)*h,0];
+      const s=action||samples[0];
+      mesh.clear([.041,.085,.10]);actor.clear([.91,.93,.92],s);
+      const pos=uv=>[uv[0]*2-1,1-uv[1]*2,0];
       actor.vertices([[0,0],[1,0],[0,1],[1,1]].flatMap(u=>[...pos(u),...u,...u]));
       actor.draw(quad,[1,1,1],s.image);
       if(!frame)return;
@@ -554,9 +632,9 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const base=s.p?s:samples[0];
       let dst;
       if(resting)dst=closedContour(base.p);
-      else if(referenceVideo)dst=referenceContour(pts,neutral,base.p,samples);
+      else if(referenceVideo)dst=portraitContour(pts,neutral,base.p,samples);
       else{
-        dst=retarget(pts,neutral,base.p,samples);
+        dst=retarget(pts,neutral,base.p,samples,true);
         if(frame.tissue||frame.expression)dst=expressionContour(dst,frame,neutral,base.p);
       }
       const native=nativeCoordinates(base),identity=samples[0];
@@ -572,7 +650,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const tongue=frame.tongue||[.08,.12+.34*lipSpread,.13,.10-.65*aperture];
       // In a rounded vowel the commissures meet before the central aperture
       // closes. Moving both entire lip rows vertically produces a smile.
-      let meshLips=dst;
+      let meshLips=referenceVideo&&!resting?referenceContour(pts,neutral,base.p,samples):dst;
       if(inspectLips){
         const [gap,spread,purse,labiodental]=inspectLips;
         const sealed=closedContour(base.p);
@@ -604,16 +682,13 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         return [x*fit/Math.max(1,aspect),-y*fit*Math.min(aspect,1),(z*Math.cos(pitch)+v[1]*Math.sin(pitch))*.50];
       };
       const projectLocal=p=>projectMesh(local(p));
-      const frontVisible=projectMesh([0,0,1])[2]>projectMesh([0,0,0])[2];
-      const inspectionGap=inspectLips?inspectLips[0]*.84:aperture*.84;
+      const forward=2*(projectMesh([0,0,1])[2]-projectMesh([0,0,0])[2]);
+      const frontVisible=forward>0;
+      const meshGap=inspectLips?inspectLips[0]:clip((meshLips[35][1]-meshLips[25][1])/mouthWidth,0,.55);
+      const jawTravel=cutaway||inspectLips ? .84 : 1.18;
+      const inspectionGap=meshGap*jawTravel;
+      const visibleInterior=frontVisible&&(inspectLips?inspectLips[0]>.001:!resting);
       const rim=showSkin&&(!cutaway||wire)?specimenRim(meshLips,mouthWidth):null;
-      // Observed enamel retains the actor's exposure and optical softness.
-      // Increase the anatomical contribution when the photo set lacks an open mouth.
-      const missing=clip((opening(dst)-Math.max(...samples.map(a=>opening(a.p))))*5,0,1);
-      const enamelVisibility=referenceVideo&&frame.enamel!==undefined?.12+.88*frame.enamel:1;
-      const anatomicalMix=clip((aperture-.025)*4,0,1)*(.12+.72*missing)*enamelVisibility;
-      let oralSample=null;
-      let meshOralOpacity=1;
       if(!cutaway){
         fillSurface(view,meshLips,base.p,projectLocal,nativeCoordinates(identity,true),inspectLips?null:frame.tissue,inspectLips||resting?null:frame.expression,nose,rim);
         const last=showSkin?LAYERS:LIP;
@@ -637,7 +712,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         mesh.draw(specimenBands[2],[.59,.34,.35]);
         mesh.vertices(view);mesh.depth(true);mesh.offset(wire);
         const lipImage=identity.meshLipImage;
-        if(!showSkin)mesh.draw(backShell,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
+        if(!showSkin)mesh.draw(backShell,[.49,.23,.24],null,null,0,false,false,true);
         mesh.draw(lipSurface,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
         if(showSkin)mesh.draw(skinSurface,[1,1,1],identity.image);
         mesh.offset(false);
@@ -651,7 +726,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         }
         mesh.mask(1);mesh.depthWrite(false);mesh.colorWrite(false);mesh.draw(cavity,[0,0,0]);
         mesh.colorWrite(true);mesh.depthWrite(true);mesh.mask(2);
-        if(frontVisible){
+        if(visibleInterior){
           // The stencil already excludes the side and the solid back face.
           // Draw the oral contents inside this visible anterior opening.
           mesh.clearDepth();
@@ -669,16 +744,6 @@ export function stage(meshCanvas,actorCanvas,invalidate){
             }
           }
           mesh.vertices(lining);mesh.draw(liningBands,[.46,.205,.215],null,null,0,false,false,true);
-          if(referenceVideo&&!inspectLips&&!resting){
-            // The reference view and portrait share the actor's oral appearance.
-            // Reveal the deep anatomy progressively when orbiting to profile.
-            oralSample=selectOralSample(dst,base.p,samples,frame);
-            const forward=2*(projectMesh([0,0,1])[2]-projectMesh([0,0,0])[2]);
-            meshOralOpacity=1-(1-anatomicalMix)*smoothStep(clip((forward-.35)/.55,0,1));
-            mesh.depth(false);mesh.depthWrite(false);
-            paintOralSample(mesh,inside,view,oralSample);
-            mesh.depthWrite(true);
-          }
         }
       }
       // Inspection uses the selected articulation even when the reference
@@ -688,8 +753,8 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       // isolated dissection. The maxilla stays fixed in head coordinates.
       const bite=incisalMidpoint(inspectionGap);
       const centeredDental=p=>anatomical([p[0],p[1]-bite[0]+neutralBite[0],p[2]-bite[1]+neutralBite[1]]);
-      if(cutaway||frontVisible)mesh.oral(cutaway?centeredDental:p=>projectMesh(p.map((v,j)=>v+origin[j])),inspectionGap,
-        inspectTongue||tongue,meshOralOpacity,tongueGrid,cutaway,cutaway&&sectioned,tissues);
+      if(cutaway||visibleInterior)mesh.oral(cutaway?centeredDental:p=>projectMesh(p.map((v,j)=>v+origin[j])),inspectionGap,
+        inspectTongue||tongue,1,tongueGrid,cutaway,cutaway&&sectioned,tissues);
       mesh.mask(0);
       if(cutaway&&wire){
         fillSurface(view,meshLips,base.p,p=>anatomical(p.map((v,k)=>(v-mouthOrigin[k])/mouthWidth)),native,inspectLips?null:frame.tissue,inspectLips||resting?null:frame.expression,null,rim);
@@ -700,39 +765,48 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         mesh.depth(false);
       }
       if(!s.p)return;
+      if(referenceVideo&&dst===s.p)return false;
       // Preserve a photographed closed lip at rest. A visibly open action
       // frame needs the same contact warp as the 3-D lip.
       if(resting){
-        if(apertureProfile(s.p).every(gap=>gap<.025))return;
+        if(apertureProfile(s.p).every(gap=>gap<.005))return;
         fillSurface(surface,dst,s.p,p=>pos(uv(p,s)),native,null);
         actor.vertices(surface);actor.draw(triangles,[1,1,1],s.image,s.image,0,false,true);
         return;
       }
       const lipsAtRest=!referenceVideo&&pts.every((p,i)=>p.every((v,k)=>Math.abs(v-neutral[i][k])<1e-6));
       if(lipsAtRest&&!frame.tissue?.some(p=>p.some(v=>Math.abs(v)>.0001)))return;
-      fillSurface(surface,dst,s.p,p=>pos(uv(p,s)),native,frame.tissue,frame.expression);
+      // The current action frame already includes its cheek and lip motion.
+      // Apply only the residual measured in the head-local coordinate system.
+      const tissue=referenceVideo&&s.tissue&&frame.tissue?
+        frame.tissue.map((row,i)=>row.map((v,k)=>clip(v-s.tissue[i][k],-.10,.10))):frame.tissue;
+      const expression=referenceVideo&&s.expression&&frame.expression?
+        frame.expression.map((v,i)=>v-s.expression[i]):frame.expression;
+      const lipRoll=smoothStep(clip(aperture/.13,0,1));
+      fillSurface(surface,dst,s.p,p=>pos(uv(p,s)),native,tissue,expression,null,null,false,lipRoll);
       actor.vertices(surface);
       if(lipsAtRest){
         actor.draw(skinSurface,[1,1,1],s.image,s.image,0,false,true);
         return;
       }
-      actor.draw(triangles,[1,1,1],s.image,s.image,0,false,true);
+      actor.draw(triangles,[1,1,1],s.image,s.image,0,false,true,lipRoll>0);
       actor.mask(1);
-      paintOralSample(actor,inside,surface,oralSample||selectOralSample(dst,s.p,samples,frame));
+      actor.draw(cavity,[.20,.065,.075]);
       actor.mask(2);
       const gap=aperture;
-      if(gap>.018){
+      if(gap>0){
         actor.oral(p=>{
           const point=p.map((v,k)=>v*mouthWidth+mouthOrigin[k]);
           const v=pos(uv(point,s));v[2]=rotate(p,s.r)[2]*.55;return v;
-        },gap*.84,tongue,anatomicalMix,false);
+        },gap*1.18,tongue,1,false);
       }
       actor.mask(0);
+      if(gap>0)actor.matchAperture(surface,lipEdgeSpread(s));
       // Measure the visible gap perpendicular to the projected mouth, including head roll.
-      const dx=(surface[N/2*7]-surface[0])*actorCanvas.clientWidth*.5;
-      const dy=(surface[N/2*7+1]-surface[1])*actorCanvas.clientHeight*.5;
-      const lx=(surface[3*N/4*7]-surface[N/4*7])*actorCanvas.clientWidth*.5;
-      const ly=(surface[3*N/4*7+1]-surface[N/4*7+1])*actorCanvas.clientHeight*.5;
+      const dx=(surface[N/2*7]-surface[0])*actorCanvas.width*.5;
+      const dy=(surface[N/2*7+1]-surface[1])*actorCanvas.height*.5;
+      const lx=(surface[3*N/4*7]-surface[N/4*7])*actorCanvas.width*.5;
+      const ly=(surface[3*N/4*7+1]-surface[N/4*7+1])*actorCanvas.height*.5;
       const span=Math.hypot(dx,dy);
       return Math.abs(dx*ly-dy*lx)>Math.max(span,span*span*.035);
     }

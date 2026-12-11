@@ -507,6 +507,10 @@ export function oralRenderer(gl){
       float glaze=pow(max(dot(n,normalize(vec3(.30,-.75,-.68))),0.),12.)*.042;
       float sheen=pow(max(dot(n,normalize(lamp+vec3(0.,0.,-1.))),0.),20.);
       float ambient=mix(clamp(1.-.55*p.z,.48,1.),.94,inspection);
+      // The lips occlude frontal light first at closure and the lower arch
+      // sits in the lower lip's shadow. Keep the dissection evenly lit.
+      float apertureLight=mix(.13,.88,smoothstep(.025,.18,opening));
+      ambient*=mix(apertureLight*(1.-.32*enamel*joint.x),1.,inspection);
       if(joint.y==2. || joint.y==3.)light=.91;
       vec3 albedo=pigment;
       cheekCoord=vec3(position.zy,joint.y==4.?showAnatomy:0.);
