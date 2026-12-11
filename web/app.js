@@ -119,11 +119,11 @@ json('/api/presenter-reference').then(sample=>{
   $('presenter').hidden=false;
   $('presenter').onclick=()=>operation('载入主持人说话样本…',()=>setReference(sample.reference,'董卿 · 央视访谈近景'));
 }).catch(e=>message(e.message,true));
-$('alignTongue').onclick=()=>operation('正在对齐原声与普通话舌位…',async()=>{
+$('alignTongue').onclick=()=>operation('正在对齐原声与所选语言的舌位…',async()=>{
   const text=$('transcript').value.trim();
-  if(!text)throw Error('请填写与参考视频一致的普通话台词。');
+  if(!text)throw Error('请填写与参考视频一致的原声台词。');
   const {poses,stepMs}=await json('/api/reference-tongue',{method:'POST',
-    headers:{'Content-Type':'application/json'},body:JSON.stringify({text,reference:referenceId})});
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({text,reference:referenceId,language})});
   for(const [i,f] of reference.frames.entries()){
     if(f)f.tongue=poses[Math.min(poses.length-1,Math.max(0,Math.round(reference.times[i]/stepMs)))];
   }
@@ -137,7 +137,7 @@ $('ayang').onclick=()=>operation('载入形象…',async()=>{await character('ay
 $('speak').onclick=()=>operation('正在合成语音并预测唇形…',async()=>{
   const text=$('text').value.trim();if(!text)throw Error('请输入试读内容。');
   resetMetrics(true);
-  const {id}=await json('/api/speech',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,reference:referenceId})});
+  const {id}=await json('/api/speech',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,reference:referenceId,language})});
   const newTrack=await json('/data/'+id+'/track.json');
   ref.pause();audio.src='/data/'+id+'/speech.mp3';media=audio;track=newTrack;speech=true;dirty=true;
   $('sourceLabel').textContent='参考视频已暂停 · 当前由合成音频驱动';$('back').hidden=false;
@@ -159,7 +159,7 @@ $('live').onclick=async()=>{
         track.times.push(sample/16+i*stepMs);track.frames.push(frame);
       }
       dirty=true;
-    });
+    },language);
     liveClock=media=active.clock;speech=true;
     track={neutral:reference.neutral,frames:[],times:[],coverage:1};previous=-1;
     $('sourceLabel').textContent='MiniMax · 边合成边播放';$('back').hidden=false;syncMode();
@@ -219,7 +219,8 @@ for(const b of document.querySelectorAll('[data-lang]')){
   b.onclick=()=>switchLanguage(b);
   b.onkeydown=e=>{
     if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
-    e.preventDefault();const other=e.key==='Home'?$('zhTab'):e.key==='End'?$('enTab'):b===$('zhTab')?$('enTab'):$('zhTab');
+    e.preventDefault();const tabs=[...document.querySelectorAll('[data-lang]')],index=tabs.indexOf(b);
+    const other=e.key==='Home'?tabs[0]:e.key==='End'?tabs.at(-1):tabs[(index+(e.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length];
     other.focus();other.click();
   };
 }
@@ -314,7 +315,8 @@ new ResizeObserver(()=>dirty=true).observe($('mesh'));
 function interpolate(a,b,weight){
   if(!a||!b||weight<=0)return a;
   const blend=(p,q)=>p.map((v,j)=>v+(q[j]-v)*weight);
-  return {...a,expression:a.expression&&b.expression?blend(a.expression,b.expression):a.expression,tissue:a.tissue&&b.tissue?a.tissue.map((p,i)=>blend(p,b.tissue[i])):a.tissue,
+  return {...a,guideGap:Number.isFinite(a.guideGap)&&Number.isFinite(b.guideGap)?a.guideGap+(b.guideGap-a.guideGap)*weight:a.guideGap,
+    expression:a.expression&&b.expression?blend(a.expression,b.expression):a.expression,tissue:a.tissue&&b.tissue?a.tissue.map((p,i)=>blend(p,b.tissue[i])):a.tissue,
     tongue:a.tongue&&b.tongue?blend(a.tongue,b.tongue):a.tongue,p:a.p.map((p,i)=>blend(p,b.p[i])),r:blend(a.r,b.r),
     origin:blend(a.origin,b.origin),scale:a.scale+(b.scale-a.scale)*weight};
 }
@@ -357,7 +359,7 @@ function update(now=0){
     const silent=speech&&f?.p.every((point,j)=>point.every((v,k)=>Math.abs(v-track.neutral[j][k])<1e-6));
     const visibleOpening=scene.draw(f,track.neutral,profile,$('follow').checked,target,$('cutaway').checked,$('wire').checked,
       demo.tongue,$('skin').checked,$('sectioned').checked,demo.lips,
-      resting||silent,$('tissues').checked,$('tongueGrid').checked,videoFrame);
+      resting||silent,$('tissues').checked,$('tongueGrid').checked,videoFrame,language);
     if($('trace').checked||dirty)trace(f);
     if(!media.paused&&openingStart!==null&&visibleOpening){
       const elapsed=performance.now()-openingStart;

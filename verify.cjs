@@ -93,6 +93,11 @@ fs.mkdirSync(out,{recursive:true});
     await page.locator('#hear').click();
     await page.waitForFunction(()=>document.querySelector('#demoVoice').currentTime>.01);
     await page.locator('.practice').screenshot({path:path.join(out,'美式英语-发音卡片.png')});
+    await page.locator('#yueTab').click();
+    await page.getByRole('button',{name:'六声对照'}).click();
+    await page.locator('[data-phone="si2"]').click();
+    await page.locator('#hear').waitFor({state:'visible'});
+    assert.match(await page.locator('#articulationHint').innerText(),/音高/);
     await page.locator('#zhTab').click();await page.locator('#phoneGroups button').first().waitFor();
     assert.ok(await page.locator('#demoVoice').evaluate(v=>v.paused));
     const tracking=await page.evaluate(async()=>{
@@ -201,6 +206,30 @@ fs.mkdirSync(out,{recursive:true});
               throw Error('人物合成原生像素检查失败 '+w+'×'+h);
           }
           c.setPointerCapture=()=>{};
+          // A spread vowel may move both lips while the specimen stays fixed.
+          const example=await (await fetch('/api/articulation/j?language=zh-CN')).json();
+          const outline=()=>{
+            const px=new Uint8Array(c.width*c.height*4);
+            gl.readPixels(0,0,c.width,c.height,gl.RGBA,gl.UNSIGNED_BYTE,px);
+            const mask=new Uint8Array(px.length/4);
+            for(let i=0;i<mask.length;i++)mask[i]=Number(px[4*i]>60);
+            return {mask,px};
+          };
+          let initial,changedInterior=false;
+          for(const [i,lips] of example.lips.entries()){
+            scene.draw(source.frames[0],source.neutral,[sample],false,sample,false,false,
+              example.tongue[i],true,false,lips,false,false,false);
+            const current=outline();
+            if(!initial){initial=current;continue;}
+            for(let y=0;y<c.height;y++){
+              const start=y*c.width,end=start+c.width;
+              const first=initial.mask.subarray(start,end),now=current.mask.subarray(start,end);
+              if(first.indexOf(1)!==now.indexOf(1)||first.lastIndexOf(1)!==now.lastIndexOf(1))
+                throw Error('基：外框在第 '+i+' 帧变化');
+            }
+            if(current.px.some((v,k)=>Math.abs(initial.px[k]-v)>18))changedInterior=true;
+          }
+          if(!changedInterior)throw Error('基：模型边界固定时嘴唇也停止了运动');
           function orbitProjection(dx,dy){
             scene.reset();c.onpointerdown({clientX:0,clientY:0,pointerId:1});
             c.onpointermove({clientX:dx,clientY:dy});c.onpointerup();
@@ -364,9 +393,9 @@ fs.mkdirSync(out,{recursive:true});
     await page.locator('#reset').click();await page.locator('#skin').check();await page.locator('#wire').uncheck();
     await page.locator('#cutaway').check();
     const geometry=await page.evaluate(async()=>{
-      const {restingBite,upperLabialFace}=await import('./anatomy.js'),{retarget,oralAnchor}=await import('./render.js');
+      const {restingBite,upperLabialFace}=await import('./anatomy.js'),{retarget,oralAnchor,closedContour}=await import('./render.js');
       const [sample]=await (await fetch('/data/ayang/profile.json')).json();
-      const p=sample.p,axis=p[10].map((v,k)=>v-p[0][k]),xy=Math.hypot(axis[0],axis[1]);
+      const p=closedContour(sample.p),axis=p[10].map((v,k)=>v-p[0][k]),xy=Math.hypot(axis[0],axis[1]);
       const up=[-axis[1]/xy,axis[0]/xy,0],width=Math.hypot(...axis);
       const moved=p.map((point,i)=>point.map((v,k)=>v+Math.max(0,-Math.sin(i%20*Math.PI/10))*.21*width*up[k]));
       const result=retarget(moved,p,p,[sample]);
@@ -387,7 +416,7 @@ fs.mkdirSync(out,{recursive:true});
     console.log('前牙及上下唇',geometry);
     assert.ok(geometry.clearance>0 && geometry.clearance<geometry.oldClearance && geometry.clearance<.03);
     assert.ok(geometry.overbite>.01 && geometry.overbite<.05 && geometry.overjet>.025 && geometry.overjet<.085);
-    assert.ok(geometry.upper<-.08 && geometry.lower>.08 && Math.abs(geometry.upper+geometry.lower)<1e-5);
+    assert.ok(geometry.upper<-.02 && geometry.lower > -geometry.upper && Math.abs(geometry.lower-geometry.upper-.21)<1e-5);
     await page.locator('#time').evaluate(e=>{e.value=0;e.dispatchEvent(new Event('input'));});
     await page.waitForFunction(()=>document.querySelector('#ref').currentTime<.001);
     await page.locator('#tongueGrid').uncheck();

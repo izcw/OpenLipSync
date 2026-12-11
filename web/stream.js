@@ -1,5 +1,5 @@
 // Schedule PCM on the audio output clock. Any network underrun holds the matching pose.
-export async function startStream(text,reference,onNeutral,onBlock){
+export async function startStream(text,reference,onNeutral,onBlock,language="zh-CN"){
   const context=new AudioContext(),abort=new AbortController(),segments=[];
   const started=performance.now();
   let ended=false,stopped=false,firstAudio=null,underruns=0,poseCount=0;
@@ -21,7 +21,7 @@ export async function startStream(text,reference,onNeutral,onBlock){
   async function read(){
     try{
       const res=await fetch('/api/speech-stream',{method:'POST',signal:abort.signal,
-        headers:{'Content-Type':'application/json'},body:JSON.stringify({text,reference})});
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({text,reference,language})});
       if(!res.ok)throw Error((await res.json()).detail||'语音请求失败。');
       const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();
       let pending='';

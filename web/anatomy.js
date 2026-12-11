@@ -145,6 +145,27 @@ for(const side of [-1,1]){
 }
 
 const centralEdges=[];
+// Conservative front envelope of the actual crowns across the dental arch.
+// Include adjacent samples so the contact surface covers triangle interiors.
+const crownBins=Array.from({length:2},()=>Array.from({length:64},()=>[Infinity,-Infinity,Infinity]));
+const crownBin=x=>Math.min(63,Math.floor(Math.abs(x)*112));
+export function crownLimit(x,y,sin,cos){
+  const i=crownBin(x);
+  let limit=Infinity;
+  for(let arch=0;arch<2;arch++){
+    const [top,bottom,front]=crownBins[arch][i];
+    if(!Number.isFinite(front))continue;
+    let lo=top,hi=bottom,z=front;
+    if(arch){
+      lo=(top+.05)*cos-(front-.78)*sin-.05;
+      hi=(bottom+.05)*cos-(front-.78)*sin-.05;
+      z=(top+.05)*sin+(front-.78)*cos+.78;
+    }
+    const outside=Math.max(lo-y,y-hi,0);
+    if(outside<.05)limit=Math.min(limit,z-.003+outside*outside*75);
+  }
+  return limit;
+}
 // Landmarks on the actual rigid central incisor, in resting mouth widths.
 export let upperLabialFace;
 function buildArch(lower){
@@ -230,6 +251,14 @@ function buildArch(lower){
         const warmth=(1-v)*.044;
         return [.925-warmth,.899-1.15*warmth,.851-1.3*warmth];
       },Number(lower),side*direction);
+      for(let k=crownStart;k<vertices.length;k+=11){
+        const bin=crownBin(vertices[k]);
+        for(let i=Math.max(0,bin-1);i<=Math.min(63,bin+1);i++){
+          const col=crownBins[Number(lower)][i];
+          col[0]=Math.min(col[0],vertices[k+1]);col[1]=Math.max(col[1],vertices[k+1]);
+          col[2]=Math.min(col[2],vertices[k+2]);
+        }
+      }
       if(!index && side===1){
         let tip=crownStart,front=crownStart;
         for(let k=crownStart+11;k<vertices.length;k+=11){

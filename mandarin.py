@@ -93,6 +93,10 @@ def synth_reference(text, language="cmn"):
 
     dll = ct.CDLL(str(Path('espeak-ng.dll').resolve()))
     flags=1
+    if language=='yue' and text=='唔'.encode():
+        # Use the bilabial syllabic nasal in the isolated teaching example.
+        text=b'[[m-]]'
+        flags|=0x100
     if language=='cmn-eh':
         # 欸 is polyphonic. Request the isolated open-mid front vowel for its teaching card.
         language='cmn'
@@ -123,8 +127,14 @@ def synth_reference(text, language="cmn"):
     pcm=np.frombuffer(b''.join(chunks), '<i2')
     times, poses, lips = [0], [NEUTRAL], [REST_LIPS]
     for start,end,phone in zip(starts,starts[1:]+[len(pcm)*1000//rate],phones):
-        if language=='en-us':
-            from american import segments
+        if language in ('en-us','yue'):
+            if language=='yue':
+                from cantonese import segments
+                # eSpeak can report the unreleased coda and silence together.
+                if phone in ('p','t','k') and end==start:
+                    start=max(times[-1],start-35)
+            else:
+                from american import segments
             parts=segments(phone)
             for i,(oral,lip) in enumerate(parts):
                 times.append(start+round((end-start)*i/len(parts)))
@@ -167,9 +177,17 @@ def features(frames):
     return np.column_stack([centered, np.clip(np.log1p(level / 35) / 3, 0, 1)])
 
 
+def aperture_curve(gap,small,wide):
+    # Interpolate aperture itself so a larger vowel always opens farther.
+    return np.where(gap < .07,gap*small,np.where(gap > .25,gap*wide,
+        .07*small+(gap-.07)*(.25*wide-.07*small)/.18))
+
+APERTURE_GAINS={'cmn':(1.4,.65),'cmn-eh':(1.4,.65),'en-us':(1.4,.6),'yue':(1.3,.6)}
+
 class Pronunciation:
-    def __init__(self, text, language="cmn"):
+    def __init__(self, text, language="cmn", *, calibrated=True):
         from scipy.signal import resample_poly
+        self.locale={'cmn':'zh-CN','cmn-eh':'zh-CN','en-us':'en-US','yue':'yue-HK'}[language]
 
         path = HERE / '.deps/espeakng_loader'
         raw = subprocess.run([sys.executable, __file__,language], cwd=path, input=text.encode(),
@@ -185,6 +203,8 @@ class Pronunciation:
             lip_targets=guide['lips'][indices]
             self.lips=np.column_stack([np.correlate(np.pad(col,2,mode='edge'),
                 [.07,.19,.46,.20,.08],mode='valid') for col in lip_targets.T])
+            if calibrated:
+                self.lips[:,0]=aperture_curve(self.lips[:,0],*APERTURE_GAINS[language])
             # Adjacent consonant and vowel gestures overlap. The body begins
             # its broader transition while the apex can still make contact.
             self.poses = targets.copy()
@@ -204,7 +224,7 @@ class Pronunciation:
         self.started = False
         self.tempo = 1.30
 
-    def align(self, pcm, complete=False):
+    def align(self, pcm, complete=False, *, cursors=None):
         samples = np.frombuffer(pcm, '<i2')
         rows = np.pad(samples, (0, (-len(samples)) % 320)).reshape(-1, 320)
         output = []
@@ -217,6 +237,8 @@ class Pronunciation:
             self.started |= feature[-1] > .16
             if not self.started:
                 output.append(list(NEUTRAL))
+                if cursors is not None:
+                    cursors.append(-1)
                 continue
             prior = min(self.end,self.begin+self.tempo*self.elapsed)
             self.elapsed += 1
@@ -235,6 +257,8 @@ class Pronunciation:
             self.cost.fill(np.inf)
             self.cost[idx] = cost - cost.min()
             self.cursor = min(self.cursor+3, max(self.cursor, best))
+            if cursors is not None:
+                cursors.append(self.cursor if feature[-1]>.1 else -1)
             target = self.poses[self.cursor] if feature[-1] > .1 else NEUTRAL
             self.previous = .48*self.previous + .52*np.asarray(target)
             output.append(self.previous.round(3).tolist())

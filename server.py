@@ -14,6 +14,11 @@ import uuid
 import io
 import wave
 import american
+import cantonese
+from typing import Literal
+
+Language=Literal["zh-CN","en-US","yue-HK"]
+VOICES={"zh-CN":("cmn","Chinese (Mandarin)_Warm_Girl","Chinese"),"en-US":("en-us","English_expressive_narrator","English"),"yue-HK":("yue","Cantonese_GentleLady","Chinese,Yue")}
 
 import cv2
 import numpy as np
@@ -254,7 +259,9 @@ def articulation_hint(key):
     return '依次滑过韵头、韵腹或韵尾，主元音占时较长。唇形与舌位在各目标之间连续移动。'
 
 @app.get('/api/articulation')
-def articulation_list(language:str="zh-CN"):
+def articulation_list(language:Language="zh-CN"):
+    if language=="yue-HK":
+        return cantonese.GROUPS
     if language=="en-US":
         return american.GROUPS
     return {'声母例字':INITIALS,'韵母例字':FINALS}
@@ -271,18 +278,20 @@ def presenter_reference():
 
 @app.get('/api/articulation/{key}')
 @lru_cache(maxsize=80)
-def articulation(key:str,language:str="zh-CN"):
+def articulation(key:str,language:Language="zh-CN"):
     english=language=="en-US"
     char=next((g[key] for g in american.GROUPS.values() if key in g),None) if english else INITIALS.get(key) or FINALS.get(key)
+    if language=='yue-HK':
+        char=next((group[key] for group in cantonese.GROUPS.values() if key in group),None)
     if not char:
         raise HTTPException(404)
     voice="en-us" if english else "cmn-eh" if key=='ê' else "cmn"
-    guide=Pronunciation(char,voice)
+    guide=Pronunciation(char,"yue" if language=="yue-HK" else voice)
     audio=io.BytesIO()
     with wave.open(audio,'wb') as wav:
         wav.setparams((1,2,guide.rate,0,'NONE',''))
         wav.writeframes(guide.pcm)
-    return {'hint':american.HINTS.get(key,'') if english else articulation_hint(key),
+    return {'hint':cantonese.hint(key) if language=='yue-HK' else american.HINTS.get(key,'') if english else articulation_hint(key),
             'audio':'data:audio/wav;base64,'+base64.b64encode(audio.getvalue()).decode('ascii'),
             'tongue':guide.poses.tolist(), 'lips':guide.lips.tolist()}
 
@@ -336,11 +345,13 @@ def train(files:list[UploadFile]=File()):
 class Speech(BaseModel):
     text:str=Field(min_length=1,max_length=200)
     reference:str='demo'
+    language:Language='zh-CN'
 
 
 class ReferenceTranscript(BaseModel):
     text:str=Field(min_length=1,max_length=2400)
     reference:str='demo'
+    language:Language='zh-CN'
 
 
 @app.post('/api/reference-tongue')
@@ -353,7 +364,7 @@ def reference_tongue(body:ReferenceTranscript):
     if len(pcm)<3200 or np.frombuffer(pcm,dtype='<i2').std()<=10:
         raise HTTPException(400,'这段参考视频没有可供对齐的原声。')
     text=body.text.strip()
-    poses=Pronunciation(text).align(pcm,complete=True)
+    poses=Pronunciation(text,VOICES[body.language][0]).align(pcm,complete=True)
     with LOCK:
         motion=folder/'track.json'
         save_reference_tongue(motion,json.loads(motion.read_bytes()),poses,text,'transcript')
@@ -371,7 +382,7 @@ def speech(body:Speech):
     text=body.text.strip()
     if not text:
         raise HTTPException(400,'试读内容为空。')
-    identity='\0'.join(['speech-2.8-turbo','Warm_Girl','rig-lstm-mandarin-v3',body.reference,text])
+    identity='\0'.join(['speech-2.8-turbo','Warm_Girl','rig-lstm-language-v4',body.language,body.reference,text])
     key=hashlib.sha256(identity.encode()).hexdigest()[:32]
     with SPEECH_LOCK:
         cached=STORE/key/'track.json'
@@ -379,32 +390,42 @@ def speech(body:Speech):
             motion=json.loads(cached.read_text(encoding='utf8'))
             if motion.get('tongueVersion')!=4:
                 pcm=ff(['-i',cached.parent/'speech.mp3','-ar','16000','-ac','1','-f','s16le','pipe:1'])
-                align_tongue(motion,Pronunciation(text),pcm)
+                align_tongue(motion,Pronunciation(text,VOICES[body.language][0]),pcm)
                 temp=cached.with_suffix('.tongue.tmp')
                 temp.write_text(json.dumps(motion,separators=(',',':')),encoding='utf8')
                 temp.replace(cached)
             return {'id':key}
-        return synthesize(folder,reference,text,key)
+        return synthesize(folder,reference,text,key,body.language)
 
 
 def align_tongue(motion,pronunciation,pcm):
-    for frame,tongue in zip(motion['frames'],pronunciation.align(pcm,complete=True),strict=True):
-        frame['tongue']=tongue
+    align_speech_frames(motion['frames'],pronunciation,pcm,complete=True)
     motion['tongueVersion']=4
 
 
-def synthesize(folder,reference,text,key):
+def align_speech_frames(frames,pronunciation,pcm,*,complete=False):
+    cursors=[]
+    tongues=pronunciation.align(pcm,complete=complete,cursors=cursors)
+    for frame,tongue,index in zip(frames,tongues,cursors,strict=True):
+        frame['tongue']=tongue
+        frame['language']=pronunciation.locale
+        if index>=0:
+            frame['guideGap']=float(pronunciation.lips[index,0])
+
+
+def synthesize(folder,reference,text,key,language):
     if not KEY:
         raise HTTPException(503,'MiniMax 凭据未配置。')
     try:
         with LOCK:
             if not (folder/'speech-fit.npz').exists():
                 save_fit(folder,reference,(folder/'audio.pcm').read_bytes())
-        pronunciation=Pronunciation(text)
+        phonetics,voice,boost=VOICES[language]
+        pronunciation=Pronunciation(text,phonetics)
         response=requests.post('https://api.minimax.cn/v1/t2a_v2',
             headers={'Authorization':'Bearer '+KEY},
             json={'model':'speech-2.8-turbo','text':text,'stream':False,
-                  'voice_setting':{'voice_id':'Chinese (Mandarin)_Warm_Girl'},
+                  'voice_setting':{'voice_id':voice},'language_boost':boost,
                   'audio_setting':{'format':'mp3','sample_rate':32000,'channel':1}},timeout=75)
         response.raise_for_status()
         payload=response.json()
@@ -447,7 +468,7 @@ async def speech_stream(body:Speech):
                 return dict(fit)
     try:
         fitted,pronunciation=await asyncio.gather(asyncio.to_thread(prepare),
-                                                  asyncio.to_thread(Pronunciation,body.text.strip()))
+                                                  asyncio.to_thread(Pronunciation,body.text.strip(),VOICES[body.language][0]))
     except (FileNotFoundError,subprocess.SubprocessError) as e:
         raise HTTPException(503,'普通话音素词典加载失败，请检查实验依赖。') from e
     except ValueError as e:
@@ -457,9 +478,9 @@ async def speech_stream(body:Speech):
     async def packets():
         proc=None
         try:
-            proc=await asyncio.create_subprocess_exec('node',str(LIB.parent/'bidi.mjs'),
+            proc=await asyncio.create_subprocess_exec('node',str(HERE/'bidi.mjs'),
                 stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
-                env={**os.environ,'MINIMAX_API_KEY':KEY},creationflags=subprocess.CREATE_NO_WINDOW,
+                env={**os.environ,'MINIMAX_API_KEY':KEY,'RIG_VOICE':VOICES[body.language][1],'RIG_BOOST':VOICES[body.language][2]},creationflags=subprocess.CREATE_NO_WINDOW,
                 limit=8*1024*1024)
             proc.stdin.write((json.dumps({'text':body.text.strip()})+'\n').encode())
             await proc.stdin.drain()
@@ -483,8 +504,7 @@ async def speech_stream(body:Speech):
                     offset=(sent-start)//640
                     count=(end-sent+639)//640
                     frames=motion['frames'][offset:offset+count]
-                    for frame,tongue in zip(frames,pronunciation.align(pcm[sent:end]),strict=True):
-                        frame['tongue']=tongue
+                    align_speech_frames(frames,pronunciation,pcm[sent:end])
                     yield line({'start':sent//2,'pcm':base64.b64encode(pcm[sent:end]).decode(),
                                 'stepMs':20,'frames':frames})
                     sent=end
