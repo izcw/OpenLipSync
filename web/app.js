@@ -1,4 +1,4 @@
-import {stage,topology} from './render.js';
+import {stage,topology,enamelExposure} from './render.js';
 import {startStream} from './stream.js';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
@@ -262,10 +262,33 @@ function syncViewCards(){
 for(const id of ['cutaway','wire','skin','sectioned','tongueGrid','tissues'])$(id).onchange=syncViewCards;
 syncViewCards();
 $('trace').onchange=()=>dirty=true;
+const zoomPanels=[ref.parentElement,$('result').parentElement];
+let closeup=false;
+$('closeup').onclick=()=>{
+  closeup=!closeup;
+  $('closeup').setAttribute('aria-pressed',String(closeup));
+  for(const panel of zoomPanels)panel.classList.toggle('closeup',closeup);
+  dirty=true;
+};
+function focusMouth(panel,pose,w,h){
+  if(!pose?.p||!w||!h){panel.style.removeProperty('--crop');return;}
+  const boxW=panel.clientWidth,boxH=panel.clientHeight,fit=Math.min(boxW/w,boxH/h);
+  if(!fit)return;
+  const corners=[0,10].map(i=>{
+    const p=pose.p[i],r=pose.r;
+    return [0,3].map((k,j)=>(pose.origin[j]*(j?h:w)+
+      w*pose.scale*(p[0]*r[k]+p[1]*r[k+1]+p[2]*r[k+2]))*fit);
+  });
+  const dx=(corners[0][0]+corners[1][0]-w*fit)/2;
+  const dy=(corners[0][1]+corners[1][1]-h*fit)/2;
+  const span=Math.hypot(corners[1][0]-corners[0][0],corners[1][1]-corners[0][1]);
+  const scale=Math.max(1,Math.min(12,boxW*.46/Math.max(1,span)));
+  panel.style.setProperty('--crop',`scale(${scale}) translate(${-dx}px,${-dy}px)`);
+}
 action.onseeked=action.onloadeddata=()=>dirty=true;
 function trace(f){
-  const c=$('traceCanvas'),rect=c.getBoundingClientRect();
-  c.width=Math.round(rect.width*devicePixelRatio);c.height=Math.round(rect.height*devicePixelRatio);
+  const c=$('traceCanvas');
+  c.width=Math.round(c.clientWidth*devicePixelRatio);c.height=Math.round(c.clientHeight*devicePixelRatio);
   const ctx=c.getContext('2d');
   if(!$('trace').checked||!f||!ref.videoWidth||speech)return;
   const s=Math.min(c.width/ref.videoWidth,c.height/ref.videoHeight);
@@ -297,6 +320,7 @@ $('prevStep').onclick=()=>stepFrame(-1);$('step').onclick=()=>stepFrame(1);
 $('time').oninput=e=>{if(track&&Number.isFinite(media.duration)){if(media===ref)referenceIdle=false;media.currentTime=Number(e.target.value)*media.duration;dirty=true;}};
 function compare(){
   $('comparison').hidden=!$('comparison').hidden;
+  $('compare').setAttribute('aria-expanded',String(!$('comparison').hidden));
   $('compare').textContent=$('comparison').hidden?'显示对照':'收起对照';
   if(!$('comparison').hidden&&!baselines.size){
     const note=document.createElement('p');note.id='benchNote';$('comparison').append(note);
@@ -359,7 +383,14 @@ function update(now=0){
     const silent=speech&&f?.p.every((point,j)=>point.every((v,k)=>Math.abs(v-track.neutral[j][k])<1e-6));
     const visibleOpening=scene.draw(f,track.neutral,profile,$('follow').checked,target,$('cutaway').checked,$('wire').checked,
       demo.tongue,$('skin').checked,$('sectioned').checked,demo.lips,
-      resting||silent,$('tissues').checked,$('tongueGrid').checked,videoFrame,language);
+      resting||silent,$('tissues').checked,$('tongueGrid').checked,videoFrame,language,
+      videoFrame&&!resting&&!ref.seeking?enamelExposure(ref,f):null);
+    if(closeup){
+      const referencePose=videoFrame?f:reference?.frames[lastFrame(reference.times,(referencePTS??ref.currentTime)*1000+.5)];
+      focusMouth(zoomPanels[0],referencePose,ref.videoWidth,ref.videoHeight);
+      const actorPose=target||profile[0];
+      focusMouth(zoomPanels[1],actorPose,actorPose.width,actorPose.height);
+    }
     if($('trace').checked||dirty)trace(f);
     if(!media.paused&&openingStart!==null&&visibleOpening){
       const elapsed=performance.now()-openingStart;
@@ -397,6 +428,7 @@ function update(now=0){
   }
 }
 update();
+switchLanguage($('zhTab'));
 operation('正在载入实验…',async()=>{
   actionTrack=await json('/data/action/track.json');
   action.src='/data/action/clip.mp4';action.loop=true;

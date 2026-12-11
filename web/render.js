@@ -233,6 +233,38 @@ function uv(p,s){
   const q=rotate(p,s.r);
   return [s.origin[0]+s.scale*q[0],s.origin[1]+s.scale*s.width/s.height*q[1]];
 }
+// Read only a mouth-sized patch and reduce it to two exposure values.
+// The actor's rigid crowns supply all visible tooth geometry and colour.
+const exposureProbe=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+const referenceExposure=new WeakMap();
+export function enamelExposure(video,frame){
+  if(!frame?.p||video.readyState<2)return null;
+  if(referenceExposure.has(frame))return referenceExposure.get(frame);
+  const w=video.videoWidth,h=video.videoHeight;
+  const pose={...frame,width:w,height:h};
+  const pixels=frame.p.map(p=>{const q=uv(p,pose);return [w*q[0],h*q[1]];});
+  const span=len(diff(pixels[10],pixels[0]));
+  if(span<14||len(diff(pixels[35],pixels[25]))<2.5)return null;
+  const skin=pixels.slice(3,8).map(([x,y])=>[x,y-Math.max(2,.065*span)]);
+  const sampleAt=t=>Array.from({length:5},(_,j)=>mix(pixels[23+j],pixels[37-j],t));
+  const points=[...skin,...sampleAt(.18),...sampleAt(.80)];
+  const x=Math.floor(Math.min(...points.map(p=>p[0])))-1,y=Math.floor(Math.min(...points.map(p=>p[1])))-1;
+  const dw=Math.ceil(Math.max(...points.map(p=>p[0])))-x+2,dh=Math.ceil(Math.max(...points.map(p=>p[1])))-y+2;
+  if(x<0||y<0||x+dw>w||y+dh>h)return null;
+  exposureProbe.canvas.width=dw;exposureProbe.canvas.height=dh;
+  exposureProbe.drawImage(video,x,y,dw,dh,0,0,dw,dh);
+  const rgba=exposureProbe.getImageData(0,0,dw,dh).data;
+  const luma=points.map(([cx,cy])=>{
+    const k=4*((Math.round(cy)-y)*dw+Math.round(cx)-x);
+    return .22*rgba[k]+.70*rgba[k+1]+.08*rgba[k+2];
+  });
+  const median=i=>luma.slice(i,i+5).sort((a,b)=>a-b)[2];
+  const surround=median(0);
+  if(surround<20)return null;
+  const gain=i=>.60+.48*smoothStep(clip((median(i)/surround-.32)/.55,0,1));
+  const result=[gain(5),gain(10)];
+  referenceExposure.set(frame,result);return result;
+}
 // Estimate the native edge spread of the upper lip. The median of five
 // transects rejects a specular highlight or a single compression block.
 const lipProbe=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
@@ -508,10 +540,17 @@ function orbitRadius(rest,local,cutaway,oralOrigin){
   if(cutaway)radius=Math.max(1.24,radius);
   return radius;
 }
+const ringProfile=Array.from({length:totalRings},(_,j)=>{
+  const back=j>LAYERS,skin=j>LIP&&!back;
+  const ringT=back?1-(j-LAYERS)/(BACK+1):skin?(j-LIP)/(LAYERS-LIP):j/LIP;
+  const t=skin?ringT:smoothStep(ringT);
+  return {back,skin,ringT,t,section:skin?0:Math.sin(Math.PI*ringT),
+    envelope:skin?(1-t)**2:1,spread:skin?t*(1-t)**2:0};
+});
 // Sample the cubic contours once per angular column. Project directly into the reusable GPU upload.
 // Front and rear surfaces share their boundary vertices. The outer skin patch
 // follows cheek pull, perioral compression and jaw descent, with a fixed border.
-function fillSurface(out,points,rest,project,material,tissueMotion,expression=null,nose=null,rim=null,textureUV=false,lipRoll=0,rounding=0,dental=null){
+function fillSurface(out,points,rest,project,material,tissueMotion,expression=null,nose=null,rim=null,textureUV=false,lipRoll=0,rounding=0,dental=null,ringCount=totalRings){
   const c=mid(rest),size=width(rest),o=project([0,0,0]);
   const baseY=nose?noseBaseY(nose):0;
   const attachmentY=baseY+.06;
@@ -551,16 +590,11 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
       muscle[1]+=size*cheek*.10*(expression[2+sideIndex]-expression[sideIndex]);
       muscle[2]+=size*cheek*(.09*expression[4+sideIndex]-.13*expression[9]);
     }
-    for(let j=0;j<totalRings;j++){
-      const back=j>LAYERS,skin=j>LIP&&!back;
-      const ringT=back?1-(j-LAYERS)/(BACK+1):skin?(j-LIP)/(LAYERS-LIP):j/LIP;
-      const t=skin?ringT:ringT*ringT*(3-2*ringT);
-      const section=skin?0:Math.sin(Math.PI*ringT);
-      const envelope=skin?(1-t)*(1-t):1;
+    for(let j=0;j<ringCount;j++){
+      const {skin,back,ringT,t,section,envelope,spread}=ringProfile[j];
       // Interpolate between the moving vermilion and fixed skin border.
       // A second large displacement here can turn the annulus inside out
       // when the lower lip approaches the chin in an open vowel.
-      const spread=skin?t*(1-t)*(1-t):0;
       const fixedY=((rim?outer:base)[1]+margin[1]*t-c[1])/size;
       const fixedX=((rim?outer:base)[0]+margin[0]*t-c[0])/size;
       // Match source scale from the upper lip to the nasal attachment.
@@ -682,7 +716,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
   meshCanvas.addEventListener('wheel',e=>{e.preventDefault();zoom=clip(zoom*Math.exp(-e.deltaY*.001),.45,3);invalidate();},{passive:false});
   return {
     reset(){yaw=pitch=0;zoom=1;invalidate();},
-    draw(frame,neutral,samples,follow,action,cutaway=false,wire=false,inspectTongue=null,showSkin=true,sectioned=false,inspectLips=null,resting=false,tissues=false,tongueGrid=true,referenceVideo=false,language="zh-CN"){
+    draw(frame,neutral,samples,follow,action,cutaway=false,wire=false,inspectTongue=null,showSkin=true,sectioned=false,inspectLips=null,resting=false,tissues=false,tongueGrid=true,referenceVideo=false,language="zh-CN",exposure=null){
       const lowerShare=lowerShares[inspectLips?language:frame?.language||language]??defaultLowerShare;
       const s=action||samples[0];
       mesh.clear([.041,.085,.10]);actor.clear([.91,.93,.92],s);
@@ -835,7 +869,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       // video is paused on a completely different vowel.
       const anatomical=p=>projectMesh([p[0],p[1]-.07,p[2]-.63]);
       if(cutaway||visibleInterior)mesh.oral(cutaway?anatomical:p=>projectMesh(p.map((v,j)=>v+origin[j])),inspectionGap,
-        inspectTongue||tongue,1,tongueGrid,cutaway,cutaway&&sectioned,tissues);
+        inspectTongue||tongue,1,tongueGrid,cutaway,cutaway&&sectioned,tissues,inspectLips?null:exposure);
       mesh.mask(0);
       if(cutaway&&wire){
         fillSurface(view,meshLips,base.p,p=>anatomical(p.map((v,k)=>(v-mouthOrigin[k])/mouthWidth)),native,inspectLips?null:frame.tissue,inspectLips||resting?null:frame.expression,null,rim,false,0,0,dental);
@@ -863,7 +897,25 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const expression=referenceVideo&&s.expression&&frame.expression?
         frame.expression.map((v,i)=>v-s.expression[i]):frame.expression;
       const lipRoll=smoothStep(clip(aperture/.13,0,1));
-      fillSurface(surface,dst,s.p,p=>pos(uv(p,s)),native,tissue,expression,null,null,false,lipRoll,rounding,contactAt(aperture*1.18));
+      // A dark aperture expands perceptually after sampling a low-resolution
+      // face. Tuck the wet line inward by a subpixel where the cavity is open.
+      // The outer vermilion, corners and measured 3-D rig retain their positions.
+      const cornersPx=[s.p[0],s.p[10]].map(p=>uv(p,s));
+      const pixels=Math.hypot((cornersPx[0][0]-cornersPx[1][0])*s.width,
+        (cornersPx[0][1]-cornersPx[1][1])*s.height);
+      const inset=Math.min(.018,1.05/Math.max(1,pixels))*smoothStep(clip((aperture-.05)/.08,0,1));
+      let displayed=dst;
+      if(inset>0){
+        displayed=dst.slice();
+        for(let j=1;j<10;j++){
+          const up=20+j,down=40-j;
+          const gap=Math.max(0,dst[down][1]-dst[up][1]);
+          const change=Math.min(.20*gap,inset*mouthWidth*Math.sin(j*Math.PI/10));
+          displayed[up]=dst[up].slice();displayed[down]=dst[down].slice();
+          displayed[up][1]+=.4*change;displayed[down][1]-=.6*change;
+        }
+      }
+      fillSurface(surface,displayed,s.p,p=>pos(uv(p,s)),native,tissue,expression,null,null,false,lipRoll,rounding,contactAt(aperture*1.18),LAYERS+1);
       actor.vertices(surface);
       if(lipsAtRest){
         actor.draw(skinSurface,[1,1,1],s.image,s.image,0,false,true);
@@ -880,8 +932,8 @@ export function stage(meshCanvas,actorCanvas,invalidate){
           const v=pos(uv(point,s));v[2]=rotate(p,s.r)[2]*.55;return v;
         };
         actor.clearDepth();
-        drawLining(actor,surface,dst,mouthOrigin,mouthWidth,projectOral,gap*1.18);
-        actor.oral(projectOral,gap*1.18,tongue,1,false);
+        drawLining(actor,surface,displayed,mouthOrigin,mouthWidth,projectOral,gap*1.18);
+        actor.oral(projectOral,gap*1.18,tongue,1,false,false,false,false,exposure);
       }
       actor.mask(0);
       if(gap>0)actor.matchAperture(surface,lipEdgeSpread(s));

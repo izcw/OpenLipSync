@@ -20,6 +20,27 @@ fs.mkdirSync(out,{recursive:true});
       assert.ok((await state()).includes(text),await state());
     }
     await ready('已就绪');
+    if(process.argv.includes('--layout')){
+      await page.locator('#phoneCards [data-phone="j"]').waitFor();
+      await page.locator('#closeup').click();
+      await page.waitForFunction(()=>['#ref','#result'].every(s=>{
+        const el=document.querySelector(s);
+        return new DOMMatrix(getComputedStyle(el).transform).a>1;
+      }));
+      await page.locator('#trace').check();
+      await page.locator('#step').click();
+      await page.waitForFunction(()=>Number(document.querySelector('#clock').dataset.seconds)>0);
+      await page.screenshot({path:path.join(out,'工作台-同步嘴部特写.png')});
+      await page.locator('#closeup').click();
+      await page.locator('#trace').uncheck();
+      for(const [width,height] of [[390,844],[1550,930]]){
+        await page.setViewportSize({width,height});
+        await page.waitForFunction(()=>document.documentElement.scrollWidth<=innerWidth);
+        await page.screenshot({path:path.join(out,'工作台-'+width+'.png')});
+      }
+      await page.reload();
+      await ready('已就绪');
+    }
     await page.locator('#wire').uncheck();await page.locator('#follow').uncheck();
     const contact=await page.evaluate(async()=>{
       const {closedContour}=await import('./render.js');

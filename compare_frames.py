@@ -1,5 +1,7 @@
 """Inspect all candidates at matched timestamps and interocular display scale."""
 import json
+import csv
+from argparse import ArgumentParser
 from pathlib import Path
 
 import cv2
@@ -62,8 +64,44 @@ def sheet(model, recordings, times, title, filename):
     sheet.save(OUT / filename)
 
 
+def revision_sheet(model, before):
+    with (OUT/'阿央逐帧测量.csv').open(encoding='utf-8-sig') as f:
+        rows=list(csv.DictReader(f))
+    worst=int(max(rows,key=lambda row:float(row['gap_error']))['frame'])
+    indices=list(dict.fromkeys([96,25,53,140,worst]))
+    image=Image.new('RGB',(124+200*len(indices),50+90*3),'#eff4f2')
+    pen=ImageDraw.Draw(image)
+    for j,name in enumerate(['参考原片','修改前','本次成片']):
+        pen.text((14,71+90*j),name,font=FONT,fill='#183d36')
+    for j,(video,panel) in enumerate([(OUT,0),(before,3),(OUT,3)]):
+        cap=cv2.VideoCapture(str(video/'阿央逐帧四路对照.mp4'))
+        try:
+            for c,i in enumerate(indices):
+                cap.set(cv2.CAP_PROP_POS_FRAMES,i)
+                ok,frame=cap.read()
+                if not ok:raise ValueError(f'缺少第 {i} 帧')
+                face=np.ascontiguousarray(np.split(frame[36:],4,axis=1)[panel])
+                pose=measure(model,face)
+                if not pose:raise ValueError(f'第 {i} 帧未检出人脸')
+                h,w=face.shape[:2]
+                eye=pose['scale']*w
+                corners=np.array(pose['p'])[[0,10]] @ np.array(pose['r']).reshape(3,3).T
+                x,y=corners[:,:2].mean(axis=0)*eye+np.array(pose['origin'])*[w,h]
+                photo=Image.fromarray(cv2.cvtColor(face,cv2.COLOR_BGR2RGB))
+                image.paste(patch(photo,x,y,eye*.58,eye*.24,(196,82)),(124+200*c,50+90*j))
+                if j==0:pen.text((124+200*c,13),f'#{i:03d} · {i*.04:.2f} s',font=FONT,fill='#183d36')
+        finally:
+            cap.release()
+    image.save(OUT/'同帧唇部-参考与优化前后.jpg',quality=96)
+
+
 if __name__ == '__main__':
+    parser=ArgumentParser()
+    parser.add_argument('--before',type=Path,help='存放修改前四路录屏的目录')
+    args=parser.parse_args()
     with detector() as m:
+        if args.before:
+            revision_sheet(m,args.before)
         sheet(m, [('阿央实验',OUT/'阿央-网格驱动-同声实录.mp4'),
                   ('DH_live_mini 2.0',LIB/'dh-mini.mp4'),('Wav2Lip + GAN',LIB/'gan.mp4'),
                   ('Wav2Lip',LIB/'wav.mp4'),('MuseTalk 1.5',LIB/'muse.mp4'),('LatentSync 1.5',LIB/'latent.mp4')],

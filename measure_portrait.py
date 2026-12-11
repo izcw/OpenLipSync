@@ -1,5 +1,7 @@
 """Re-detect the visible face in each panel of verify-frames.cjs output."""
 import csv
+from argparse import ArgumentParser
+from pathlib import Path
 from contextlib import ExitStack
 
 import cv2
@@ -18,11 +20,23 @@ def face(pose, width, height):
     span = np.linalg.norm(line)
     normal = np.array([-line[1], line[0]]) / span
     return ((projected[35] - projected[25]) @ normal / span, span,
-            (projected[0] + projected[10]) / 2, np.array(pose['skin']))
+            (projected[0] + projected[10]) / 2, np.array(pose['skin']), projected)
 
 
-def main():
-    cap = cv2.VideoCapture(str(OUT / '阿央逐帧四路对照.mp4'))
+def dental_light(panel, points):
+    """Median upper aperture brightness relative to adjacent skin on the decoded image."""
+    def median(group):
+        xy=np.rint(group).astype(int)
+        if (xy<0).any() or (xy[:,0]>=panel.shape[1]).any() or (xy[:,1]>=panel.shape[0]).any():
+            return np.nan
+        return np.median(panel[xy[:,1],xy[:,0]] @ [.08,.70,.22])
+    span=np.linalg.norm(points[0]-points[10])
+    skin=median(points[3:8]-[0,max(2,.065*span)])
+    return median(.82*points[23:28]+.18*points[37:32:-1])/max(1,skin)
+
+
+def main(directory):
+    cap = cv2.VideoCapture(str(directory / '阿央逐帧四路对照.mp4'))
     rows, selected = [], []
     with ExitStack() as stack:
         detectors = [stack.enter_context(detector(True)) for _ in range(3)]
@@ -40,6 +54,8 @@ def main():
                 ref, base, result = [face(p, width, height) for p in poses]
                 row.update(ref_gap=ref[0], result_gap=result[0], width_ratio=result[1]/base[1],
                            center_error_px=np.linalg.norm(result[2]-base[2]))
+                row['ref_upper_light']=dental_light(panels[0],ref[4])
+                row['result_upper_light']=dental_light(panels[3],result[4])
                 # Tracking has removed head rotation and uses interocular units.
                 for name, f, pose in zip(['ref', 'base', 'result'], [ref, base, result], poses):
                     skin = f[3]
@@ -51,7 +67,7 @@ def main():
             rows.append(row)
     if not rows or not all(r['tracked'] for r in rows):
         raise ValueError(f"完整跟踪帧 {sum(r['tracked'] for r in rows)}/{len(rows)}")
-    with (OUT / '阿央逐帧测量.csv').open('w', newline='', encoding='utf-8-sig') as f:
+    with (directory / '阿央逐帧测量.csv').open('w', newline='', encoding='utf-8-sig') as f:
         writer = csv.DictWriter(f, rows[0].keys())
         writer.writeheader()
         writer.writerows(rows)
@@ -75,8 +91,10 @@ def main():
     gallery = Image.new('RGB', (1080, len(selected)*325))
     for j, image in enumerate(selected):
         gallery.paste(image.resize((1080,325), Image.Resampling.LANCZOS), (0,j*325))
-    gallery.save(OUT / '阿央开闭口与最大偏差帧.jpg', quality=94)
+    gallery.save(directory / '阿央开闭口与最大偏差帧.jpg', quality=94)
 
 
 if __name__ == '__main__':
-    main()
+    parser=ArgumentParser()
+    parser.add_argument('--directory',type=Path,default=OUT)
+    main(parser.parse_args().directory)
