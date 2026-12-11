@@ -899,17 +899,29 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const lipRoll=smoothStep(clip(aperture/.13,0,1));
       // A dark aperture expands perceptually after sampling a low-resolution
       // face. Tuck the wet line inward by a subpixel where the cavity is open.
-      // The outer vermilion, corners and measured 3-D rig retain their positions.
       const cornersPx=[s.p[0],s.p[10]].map(p=>uv(p,s));
       const pixels=Math.hypot((cornersPx[0][0]-cornersPx[1][0])*s.width,
         (cornersPx[0][1]-cornersPx[1][1])*s.height);
-      const inset=Math.min(.018,1.05/Math.max(1,pixels))*smoothStep(clip((aperture-.05)/.08,0,1));
+      const openWeight=smoothStep(clip((aperture-.05)/.08,0,1));
+      const inset=Math.min(.018,1.05/Math.max(1,pixels))*openWeight;
       let displayed=dst;
       if(inset>0){
         displayed=dst.slice();
+        const upAxis=lipAxes(s.p)?.axis[1]||[0,1,0];
         for(let j=1;j<10;j++){
           const up=20+j,down=40-j;
           const gap=Math.max(0,dst[down][1]-dst[up][1]);
+          // The inner rim travels farther than the outer lip during opening.
+          // Fit this roll to the thickness of the actor's own lips at this
+          // column. Closed lips and both commissures keep their source shape.
+          const localGap=dot(diff(dst[down],dst[up]),upAxis);
+          const originalGap=Math.max(0,dot(diff(s.p[down],s.p[up]),upAxis));
+          const upperThickness=Math.max(0,dot(diff(dst[up],dst[j]),upAxis));
+          const lowerThickness=Math.max(0,dot(diff(dst[20-j],dst[down]),upAxis));
+          const roll=Math.min(.24,.40*Math.max(0,localGap-originalGap)/
+            Math.max(.001*mouthWidth,upperThickness+lowerThickness))*openWeight;
+          displayed[j]=dst[j].map((v,k)=>v+upAxis[k]*upperThickness*roll);
+          displayed[20-j]=dst[20-j].map((v,k)=>v-upAxis[k]*lowerThickness*roll);
           const change=Math.min(.20*gap,inset*mouthWidth*Math.sin(j*Math.PI/10));
           displayed[up]=dst[up].slice();displayed[down]=dst[down].slice();
           displayed[up][1]+=.4*change;displayed[down][1]-=.6*change;

@@ -59,6 +59,11 @@ def main(directory):
                 # Tracking has removed head rotation and uses interocular units.
                 for name, f, pose in zip(['ref', 'base', 'result'], [ref, base, result], poses):
                     skin = f[3]
+                    points=f[4]
+                    tangent=(points[10]-points[0])/f[1]
+                    vertical=np.array([-tangent[1],tangent[0]])
+                    row[name+'_outer_height_px']=np.ptp(points[:20] @ vertical)
+                    row[name+'_width_px']=f[1]
                     row[name+'_chin'] = skin[3, 1] - skin[:2, 1].mean()
                     row[name+'_cheek_span'] = abs(skin[1, 0] - skin[0, 0])
                     row[name+'_corner_lift'] = (np.mean([pose['p'][0][1], pose['p'][10][1]])
