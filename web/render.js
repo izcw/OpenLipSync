@@ -1,5 +1,5 @@
 // Two observed contours, with smooth interpolation between the measured anchors.
-import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.10';
+import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.11';
 const N=288, LIP=20, LAYERS=44, BACK=19;
 const totalRings=LAYERS+1+BACK;
 const mix = (a,b,t) => a.map((v,k)=>v+(b[k]-v)*t);
@@ -291,7 +291,7 @@ function uv(p,s){
   const q=rotate(p,s.r);
   return [s.origin[0]+s.scale*q[0],s.origin[1]+s.scale*s.width/s.height*q[1]];
 }
-// Read only a mouth-sized patch and reduce it to two exposure values.
+// Read only a mouth-sized patch and estimate light and visibility for each dental arch.
 // The actor's rigid crowns supply all visible tooth geometry and colour.
 const exposureProbe=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
 const referenceExposure=new WeakMap();
@@ -305,7 +305,7 @@ export function enamelExposure(video,frame){
   if(span<14||len(diff(pixels[35],pixels[25]))<2.5)return null;
   const skin=pixels.slice(3,8).map(([x,y])=>[x,y-Math.max(2,.065*span)]);
   const sampleAt=t=>Array.from({length:5},(_,j)=>mix(pixels[23+j],pixels[37-j],t));
-  const points=[...skin,...sampleAt(.18),...sampleAt(.80),...sampleAt(.09),...sampleAt(.28)];
+  const points=[...skin,...sampleAt(.18),...sampleAt(.80),...sampleAt(.09),...sampleAt(.28),...sampleAt(.69),...sampleAt(.89)];
   const x=Math.floor(Math.min(...points.map(p=>p[0])))-1,y=Math.floor(Math.min(...points.map(p=>p[1])))-1;
   const dw=Math.ceil(Math.max(...points.map(p=>p[0])))-x+2,dh=Math.ceil(Math.max(...points.map(p=>p[1])))-y+2;
   if(x<0||y<0||x+dw>w||y+dh>h)return null;
@@ -323,7 +323,19 @@ export function enamelExposure(video,frame){
   // A narrow upper incisor band can sit above the old single sample.
   // Require a broad highlight across the arch, not a bright lone pixel.
   const band=Math.max(gain(5),gain(15),gain(20));
-  const result=[gain(5)*.35+band*.65,gain(10)];
+  // Identify pale enamel across multiple columns, rejecting red lip and tongue.
+  const evidence=i=>{
+    const votes=points.slice(i,i+5).map(([cx,cy],j)=>{
+      const k=4*((Math.round(cy)-y)*dw+Math.round(cx)-x);
+      const red=(rgba[k]-rgba[k+1])/Math.max(32,rgba[k]);
+      return smoothStep(clip((.49-red)/.28,0,1))*smoothStep(clip((luma[i+j]/surround-.34)/.39,0,1));
+    });
+    return votes.sort((a,b)=>a-b)[2];
+  };
+  const gate=smoothStep(clip((len(diff(pixels[35],pixels[25]))-2.5)/3,0,1));
+  const top=gate*Math.max(evidence(5),evidence(15),evidence(20));
+  const bottom=gate*Math.max(evidence(10),evidence(25),evidence(30));
+  const result=[gain(5)*.35+band*.65,gain(10)+.46*bottom,top,bottom];
   referenceExposure.set(frame,result);return result;
 }
 // Estimate the native edge spread of the upper lip. The median of five
@@ -392,9 +404,10 @@ function webgl(canvas) {
       vec3 sum=vec3(0.);
       for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){
         float weight=(x==0?6.:x==-1||x==1?4.:1.)*(y==0?6.:y==-1||y==1?4.:1.)/256.;
-        sum+=weight*texture2D(texA,a+vec2(float(x),float(y))*opticalStep).rgb;
+        vec3 rgb=texture2D(texA,a+vec2(float(x),float(y))*opticalStep).rgb;
+        sum+=weight*rgb*rgb;
       }
-      gl_FragColor=vec4(sum,1.-smoothstep(.65,1.,length(2.*a-1.)));return;
+      gl_FragColor=vec4(sqrt(sum),1.-smoothstep(.65,1.,length(2.*a-1.)));return;
     }
     vec3 c=textured>.5?texture2D(texA,a).rgb:color*(.95-.36*depth);
     if(blend>0.)c=mix(c,texture2D(texB,b).rgb,blend);
@@ -938,7 +951,21 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const frontVisible=forward>0;
       const meshGap=inspectLips?inspectLips[0]:clip((meshLips[35][1]-meshLips[25][1])/mouthWidth,0,.55);
       const jawTravel=cutaway||inspectLips ? .84 : 1.18;
-      const inspectionGap=meshGap*jawTravel;
+      // Lips can part while the incisors stay close. Fit the rigid mandible
+      // to the detected lower tooth band, using the same hinge as the shader.
+      const jawFor=(lips,gap,travel,shift=0)=>{
+        if(!exposure?.[3]||inspectLips||gap<=.04)return travel;
+        const edge=(lips[35][1]-mouthOrigin[1])/mouthWidth-shift;
+        const target=edge-Math.min(.056,gap*.23);
+        let lo=.04,hi=travel;
+        for(let i=0;i<9;i++){
+          const mid=(lo+hi)*.5;
+          if(2*incisalMidpoint(mid)[0]-upperIncisalEdge[1]<target)lo=mid;
+          else hi=mid;
+        }
+        return travel+(hi-travel)*exposure[3];
+      };
+      const inspectionGap=jawFor(meshLips,meshGap,meshGap*jawTravel);
       const contactAt=gap=>{
         const angle=Math.atan(gap/.68);
         return {origin:mouthOrigin,sin:Math.sin(angle),cos:Math.cos(angle)};
@@ -1069,7 +1096,10 @@ export function stage(meshCanvas,actorCanvas,invalidate){
           }
         }
       }
-      fillSurface(surface,displayed,s.p,p=>pos(uv(p,s)),native,tissue,expression,null,null,false,lipRoll,rounding,contactAt(aperture*1.18),LAYERS+1);
+      const upperBand=(mouthOrigin[1]-displayed[25][1])/mouthWidth+upperIncisalEdge[1];
+      const shift=clip(.24*aperture-upperBand,0,.032)*(exposure?.[2]||0)*openWeight;
+      const portraitJaw=jawFor(displayed,aperture,aperture*1.18,shift);
+      fillSurface(surface,displayed,s.p,p=>pos(uv(p,s)),native,tissue,expression,null,null,false,lipRoll,rounding,contactAt(portraitJaw),LAYERS+1);
       actor.vertices(surface);
       if(lipsAtRest){
         actor.draw(skinSurface,[1,1,1],s.image,s.image,0,false,true);
@@ -1082,18 +1112,21 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const gap=aperture;
       if(gap>0){
         const projectOral=p=>{
-          const point=p.map((v,k)=>v*mouthWidth+mouthOrigin[k]);
+          const point=p.map((v,k)=>v*mouthWidth+mouthOrigin[k]+(k===1?shift*mouthWidth:0));
           const v=pos(uv(point,s));v[2]=rotate(p,s.r)[2]*.55;return v;
         };
         actor.clearDepth();
-        drawLining(actor,surface,displayed,mouthOrigin,mouthWidth,projectOral,gap*1.18);
+        drawLining(actor,surface,displayed,mouthOrigin,mouthWidth,projectOral,portraitJaw);
         // Compensate for the highlight lost when filtering a thin tooth edge
-        // down to portrait resolution. Leave the lower arch in shadow.
-        const portraitLight=exposure?[exposure[0]*(1+.22*openWeight*clip((130-pixels)/80,0,1)),exposure[1]]:null;
-        actor.oral(projectOral,gap*1.18,tongue,1,false,false,false,false,portraitLight);
+        // down to portrait resolution. Preserve shadow when enamel is absent.
+        const portraitLight=exposure?[
+          Math.min(1.22,exposure[0]*(1+.20*openWeight*exposure[2])),
+          Math.min(1.88,exposure[1]*(1+.32*exposure[3]))
+        ]:null;
+        actor.oral(projectOral,portraitJaw,tongue,1,false,false,false,false,portraitLight);
       }
       actor.mask(0);
-      if(gap>0)actor.matchAperture(surface,lipEdgeSpread(s));
+      if(gap>0)actor.matchAperture(surface,lipEdgeSpread(s)*(1-.19*(exposure?.[2]||0)));
       // Measure the visible gap perpendicular to the projected mouth, including head roll.
       const dx=(surface[N/2*7]-surface[0])*actorCanvas.width*.5;
       const dy=(surface[N/2*7+1]-surface[1])*actorCanvas.height*.5;
