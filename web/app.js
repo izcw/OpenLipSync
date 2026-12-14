@@ -1,5 +1,5 @@
-import {stage,topology,enamelExposure} from './render.js?v=1214.14';
-import {startStream} from './stream.js?v=1214.14';
+import {stage,topology,enamelExposure} from './render.js?v=1214.16';
+import {startStream} from './stream.js?v=1214.16';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
 let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
@@ -54,16 +54,74 @@ async function json(url,options){
 }
 async function operation(status,fn){
   if(busy)return;busy=true;stopDemo();media.pause();resetMetrics();message(status);
-  document.querySelectorAll('aside button,aside input[type=file],#play,#step,#prevStep').forEach(el=>el.disabled=true);
+  document.querySelectorAll('aside button,.library button,.library input,.library select,#play,#step,#prevStep').forEach(el=>el.disabled=true);
   try{await fn();}catch(e){resetMetrics();message(e.message,true);}
-  finally{busy=false;document.querySelectorAll('aside button,aside input[type=file],#play,#step,#prevStep').forEach(el=>el.disabled=false);}
+  finally{busy=false;document.querySelectorAll('aside button,.library button,.library input,.library select,#play,#step,#prevStep').forEach(el=>el.disabled=false);}
 }
 function lastFrame(times,t){
   let lo=0,hi=times.length;
   while(lo<hi){const mid=(lo+hi)>>>1;if(times[mid]<=t)lo=mid+1;else hi=mid;}
   return Math.max(0,lo-1);
 }
-async function character(id){
+const people=new Map([['ayang',{name:'阿央',labels:'自然闭口 自然微张 AH-啊 EE-衣 OO-乌 OH-哦 F-唇齿 M-闭合 S-咝音露齿 L-舌尖上抬'.split(' ')}]]);
+const actions=new Map();
+for(const [key,map] of [['rigPeople',people],['rigActions',actions]]){
+  try{
+    for(const [id,entry] of JSON.parse(localStorage.getItem(key)||'[]')){
+      if(/^[0-9a-f]{32}$/.test(id)&&typeof entry.name==='string')map.set(id,entry);
+    }
+  }catch{}
+}
+function remember(key,map){
+  try{localStorage.setItem(key,JSON.stringify([...map]))}catch{}
+}
+function refreshActions(){
+  const list=$('referenceList');
+  list.replaceChildren(new Option('已上传动作',''),...[...actions].map(([id,a])=>new Option(a.name,id)));
+  list.hidden=!actions.size;list.value=actions.has(referenceId)?referenceId:'';
+}
+$('referenceList').onchange=e=>{
+  const id=e.target.value;
+  if(id)operation('切换动作…',()=>setReference(id,actions.get(id).name).finally(refreshActions));
+};
+$('personList').onchange=e=>{
+  const id=e.target.value;
+  operation('切换人物…',async()=>{
+    try{await character(id);message('人物已就绪')}finally{$('personList').value=profileId}
+  });
+};
+$('openAssets').onclick=()=>$('assets').showModal();
+$('closeAssets').onclick=()=>$('assets').close();
+function showAssets(person){
+  $('personList').replaceChildren(...[...people].map(([id,p])=>new Option(p.name,id)));
+  $('personList').value=profileId;
+  $('assetTitle').textContent=person.name+' · 口型素材';
+  $('assetCards').replaceChildren(...profile.map((sample,i)=>{
+    const card=document.createElement('div'),view=document.createElement('button'),image=new Image();
+    const title=String(i+1).padStart(2,'0')+' · '+(person.labels?.[i]||sample.file);
+    image.src=sample.image.src;image.alt=title;view.title='查看大图';view.append(image,document.createTextNode(title));
+    view.onclick=()=>{$('lightbox').querySelector('img').src=image.src;$('lightbox').showModal()};
+    const label=document.createElement('label'),input=document.createElement('input');
+    label.className='upload';label.textContent='更换照片';input.type='file';input.accept='image/*';
+    input.onchange=()=>{
+      const file=input.files[0];input.value='';if(!file)return;
+      $('assets').close();
+      operation('正在重新拟合口型…',async()=>{
+        const files=await Promise.all(profile.map(async(p,j)=>{
+          if(i===j)return file;
+          const r=await fetch(p.image.src);if(!r.ok)throw Error('无法读取原照片');
+          return new File([await r.blob()],p.file,{type:'image/jpeg'});
+        }));
+        const id=await upload('/api/profile',files,'files');
+        const labels=profile.map((p,j)=>j===i?file.name:person.labels?.[j]||p.file);
+        await character(id,{name:person.name.replace(/ · 修订\d+$/,'')+' · 修订'+people.size,labels});
+        message('口型照片已更新');$('assets').showModal();
+      });
+    };
+    label.append(input);card.append(view,label);return card;
+  }));
+}
+async function character(id,details){
   const data=await json('/data/'+id+'/profile.json');
   const loaded=await Promise.all(data.map(async s=>{
     const image=new Image();image.src='/data/'+id+'/'+s.file;await image.decode();return {...s,image};
@@ -74,12 +132,16 @@ async function character(id){
     if(loaded[0].nasalSurface)loaded[0].nasalSurface.profile={
       step:2/29,baseBehindLip:1/29,relief:[0,3,6,7,7,6,4,3,1,0,0].map(px=>px/29)
     };
-    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.14',import.meta.url);
+    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.16',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
   profile=loaded;profileId=id;localStorage.setItem('rigProfile',id);dirty=true;
-  $('samples').textContent=loaded.length+' 张照片已拟合';
-  $('personLabel').textContent=id==='ayang'?'阿央 · 抬手讲解原动作':'自定义角色 · 固定人物头姿';
+  if(!people.has(id))people.set(id,details||{name:'人物 '+people.size});
+  remember('rigPeople',people);
+  showAssets(people.get(id));
+  $('ayang').hidden=id==='ayang';
+  $('samples').textContent=loaded.length+' 张';
+  $('personLabel').textContent=id==='ayang'?'阿央 · 抬手讲解原动作':people.get(id).name+' · 固定头姿';
 }
 async function setReference(id,label){
   stopDemo();
@@ -91,6 +153,8 @@ async function setReference(id,label){
   referenceIdle=true;referencePTS=null;ref.src='/data/'+id+'/clip.mp4';ref.load();dirty=true;previous=-1;
   $('sourceLabel').textContent=label;$('back').hidden=true;
   localStorage.setItem('rigReference',JSON.stringify([id,label]));
+  if(/^[0-9a-f]{32}$/.test(id)){actions.set(id,{name:label});remember('rigActions',actions)}
+  refreshActions();
   const cues={asr:'按原声识别的普通话驱动舌位',transcript:'按校对台词驱动舌位',
     unavailable:'原声识别未完成，可填写台词对齐舌位','no-speech':'未识别到语音'};
   syncMode();message('视频轨迹已就绪 · '+(cues[data.tongueSource]||'无原声，舌位仅按口形估算'));
@@ -133,7 +197,8 @@ $('upload').onchange=e=>{
 $('photos').onchange=e=>{
   const files=Array.from(e.target.files).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
   e.target.value='';if(files.length)operation('正在拟合形象并建立口腔样本库…',async()=>{
-    await character(await upload('/api/profile',files,'files'));message('角色校准完成');});
+    const name=files[0].name.replace(/\.[^.]+$/,'').replace(/[-_ ]?0?1[-_ ]?.*$/,'')||'自定义人物';
+    await character(await upload('/api/profile',files,'files'),{name:name+' · '+people.size,labels:files.map(f=>f.name)});message('角色校准完成');});
 };
 $('demo').onclick=()=>operation('载入示例…',()=>setReference('demo','阿央 · 有声参考样片'));
 json('/api/presenter-reference').then(sample=>{
@@ -198,6 +263,14 @@ $('live').onclick=async()=>{
 $('reset').onclick=()=>scene.reset();$('follow').onchange=()=>dirty=true;
 const examples=new Map(), phoneGroups=new Map();
 const voice=$('demoVoice');
+import {prepareDemo,articulate} from './demo.js?v=1214.16';
+const slow=$('slowDemo');
+slow.onchange=()=>{
+  voice.playbackRate=slow.checked?.65:1;
+  try{localStorage.setItem('rigSlowDemo',String(slow.checked))}catch{}
+  if(activeExample()&&voice.paused)playExample(selected);
+};
+try{slow.checked=localStorage.getItem('rigSlowDemo')==='true'}catch{}
 let language='zh-CN', group='', selected='', releaseStart=null, requestNumber=0;
 function setPhase(percent){$('phase').value=Math.min(100,Math.max(0,percent));}
 function stopDemo(){
@@ -247,15 +320,15 @@ for(const b of document.querySelectorAll('[data-lang]')){
   };
 }
 function activeExample(){return examples.get(language+'/'+selected);}
-async function playExample(key,rate=1){
+async function playExample(key){
   stopDemo();media.pause();selected=key;const ticket=requestNumber,id=language+'/'+key;
   $('followVideo').setAttribute('aria-pressed','false');renderCards();
   try{
-    if(!examples.has(id))examples.set(id,await json('/api/articulation/'+encodeURIComponent(key)+'?language='+language));
+    if(!examples.has(id))examples.set(id,await prepareDemo(language,key,await json('/api/articulation/'+encodeURIComponent(key)+'?language='+language)));
     if(ticket!==requestNumber)return;
     const demo=activeExample();voice.src=demo.audio;
     $('articulationHint').textContent=demo.hint;$('syllable').hidden=false;dirty=true;
-    voice.playbackRate=rate;
+    voice.playbackRate=slow.checked?.65:1;
     await voice.play();
   }catch(e){if(ticket===requestNumber&&e.name!=="AbortError"){stopDemo();message(e.message,true);}}
 }
@@ -271,6 +344,7 @@ function inspectedGesture(now){
     return v+(next-v)*t*t*(3-2*t)+t*(1-t)*((1-t)*left-t*right);
   });
   const tongue=interpolate(example.tongue),lips=interpolate(example.lips);
+  articulate(language,selected,tongue,lips);
   // The recording can end on a vowel. Ease into a sealed resting pose,
   // keeping the selected card available for replay and scrubbing.
   if(sample===example.tongue.length-1){
@@ -282,7 +356,7 @@ function inspectedGesture(now){
   }
   return {tongue,lips};
 }
-$('repeatGesture').onclick=()=>playExample(selected,.65);
+
 voice.onended=()=>{if(!voice.ended||!selected)return;setPhase(100);releaseStart=performance.now();dirty=true;};
 $('phase').oninput=()=>{voice.pause();releaseStart=null;dirty=true;};
 $('followVideo').onclick=stopDemo;

@@ -83,3 +83,19 @@ details{margin-top:8px}summary{cursor:pointer}textarea{display:block;border:1px 
 @media(max-width:1080px){.studio{padding:15px}main{grid-template-columns:minmax(0,1fr) 235px}.panels{gap:6px}aside{padding:16px}}
 @media(max-width:920px){main{display:block}aside{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;border-left:0}aside h2{grid-column:1/-1}aside section{margin:0}.viewport{height:clamp(190px,37vw,340px)}}
 @media(max-width:620px){.headlabel,.divider{display:none}.studio{padding:12px}.panels{grid-template-columns:1fr 1fr}.panels article:last-child{grid-column:1/-1}.viewport{height:160px}.portrait{height:220px}article h3,article footer{padding:7px;font-size:12px}.mesh-tools{align-content:start;justify-content:start}.transport{flex-wrap:wrap;gap:7px}.transport input{flex-basis:46%}.view-options{grid-template-columns:repeat(2,minmax(0,1fr))}.practice,.bench{padding:12px}.language-tabs button{padding:5px 8px}#comparison:not([hidden]){grid-template-columns:1fr 1fr}aside{grid-template-columns:1fr}aside h2{grid-column:auto}.stage-controls{gap:7px}#state{font-size:11px}.preview-info{grid-template-columns:1fr 2fr;align-items:center}}
+.library{display:flex;gap:6px;flex-wrap:wrap;align-items:center;background:#fff;padding:9px;border-top:1px solid var(--line)}
+.library>*{min-width:0;max-width:100%;font:inherit;font-size:12px;padding:6px 8px;white-space:nowrap}
+.library select{border:1px solid #c4d2d4;border-radius:7px;color:#123c36;background:#f4f9f8;flex:1 1 75px}
+#openAssets{color:#006b5e;background:#e7f7f1;border-color:#9dd4c4}
+dialog{border:0;border-radius:18px;color:var(--ink);padding:22px;max-height:88vh;box-shadow:0 15px 64px #002b3544}
+dialog::backdrop{background:#08232d88;backdrop-filter:blur(4px)}
+#assets{width:min(1000px,94vw)}
+#assets p{color:#486566;font-size:13px}
+#assetCards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+#assetCards>div{border:1px solid #dce6e6;border-radius:12px;overflow:hidden;display:grid;align-content:space-between}
+#assetCards button{border:0;padding:0 0 9px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:13px}
+#assetCards img{display:block;width:100%;aspect-ratio:1/1.04;object-fit:contain;background:#edf2f4;margin-bottom:10px;cursor:zoom-in}
+#assetCards .upload{border:0;border-top:1px solid #dae8e4;border-radius:0;font-size:12px}
+#lightbox img{display:block;max-width:78vw;max-height:72vh}
+#lightbox form{text-align:right}
+@media(max-width:760px){#assetCards{grid-template-columns:repeat(2,minmax(0,1fr))}}

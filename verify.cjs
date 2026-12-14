@@ -555,7 +555,10 @@ fs.mkdirSync(out,{recursive:true});
     for(const [key,label] of [['a','啊'],['o','喔'],['i','衣']]){
       await phone(key);
       await page.waitForFunction(()=>Number(document.querySelector('#phase').value)>4);
-      const example=await page.evaluate(async k=>(await fetch('/api/articulation/'+k)).json(),key);
+      const example=await page.evaluate(async k=>{
+        const {prepareDemo}=await import('./demo.js');
+        return prepareDemo('zh-CN',k,await (await fetch('/api/articulation/'+k)).json());
+      },key);
       assert.ok(example.hint&&example.tongue.length===example.lips.length);
       const peak=Math.max(...example.lips.map(p=>p[0]));
       vowelPeaks.push(peak);
@@ -602,7 +605,8 @@ fs.mkdirSync(out,{recursive:true});
     await phone('f');
     await page.waitForFunction(()=>Number(document.querySelector('#phase').value)>4);
     const fPhase=await page.evaluate(async()=>{
-      const {lips}=await (await fetch('/api/articulation/f')).json();
+      const {prepareDemo}=await import('./demo.js');
+      const {lips}=await prepareDemo('zh-CN','f',await (await fetch('/api/articulation/f')).json());
       const peak=Math.max(...lips.map(p=>p[3]));
       if(peak<.8)throw Error('未检测到唇齿接触相位');
       return Math.round(100*lips.findIndex(p=>p[3]===peak)/(lips.length-1));

@@ -528,7 +528,7 @@ export const tongueMotionGLSL=`
 export function oralRenderer(gl){
   const program=gl.createProgram();
   const sources=[[gl.VERTEX_SHADER,`attribute vec3 position,normal,pigment;
-    attribute vec2 joint; uniform mat4 projection; uniform float opening; uniform vec4 tongue; uniform vec2 enamelGain;
+    attribute vec2 joint; uniform mat4 projection; uniform float opening,lipAperture; uniform vec4 tongue; uniform vec2 enamelGain;
     varying vec3 shade;varying mediump vec3 cheekCoord;varying mediump float section;uniform float sectionSide,inspection,showAnatomy; ${tongueMotionGLSL}
     void main(){vec3 p=position;
       float angle=atan(opening/.68)*joint.x;
@@ -555,7 +555,7 @@ export function oralRenderer(gl){
       float ambient=mix(clamp(1.-.55*p.z,.48,1.),.94,inspection);
       // The lips occlude frontal light first at closure and the lower arch
       // sits in the lower lip's shadow. Keep the dissection evenly lit.
-      float apertureLight=mix(.17,.86,smoothstep(.02,.17,opening));
+      float apertureLight=mix(.17,.86,smoothstep(.02,.17,lipAperture));
       ambient*=mix(apertureLight*(1.-(.16+.29*smoothstep(.09,.34,abs(position.x)))*enamel*joint.x),1.,inspection);
       // Buccal enamel receives progressively less light behind the canines.
       float posterior=smoothstep(.18,.49,position.z)*smoothstep(.18,.37,abs(position.x));
@@ -596,12 +596,12 @@ export function oralRenderer(gl){
   }
   gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
   const attrs=['position','normal','pigment','joint'].map(name=>gl.getAttribLocation(program,name));
-  const uniforms=Object.fromEntries(['projection','opening','tongue','opacity','wire','sectionSide','inspection','showAnatomy','enamelGain'].map(n=>[n,gl.getUniformLocation(program,n)]));
+  const uniforms=Object.fromEntries(['projection','opening','lipAperture','tongue','opacity','wire','sectionSide','inspection','showAnatomy','enamelGain'].map(n=>[n,gl.getUniformLocation(program,n)]));
   function buffer(target,data){const b=gl.createBuffer();gl.bindBuffer(target,b);gl.bufferData(target,data,gl.STATIC_DRAW);return b;}
   const vbo=buffer(gl.ARRAY_BUFFER,new Float32Array(vertices));
   const solid=buffer(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(faces)),grid=buffer(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(tongueEdges));
   const points=buffer(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(tonguePoints));
-  return (project,open,tongue,opacity,showGrid,cutaway=false,sectioned=false,tissues=false,exposure=null)=>{
+  return (project,open,tongue,opacity,showGrid,cutaway=false,sectioned=false,tissues=false,exposure=null,lipAperture=open)=>{
     const first=0;
     const origin=project([0,0,0]);
     const mat=[];
@@ -616,7 +616,7 @@ export function oralRenderer(gl){
     gl.uniform1f(uniforms.inspection,Number(cutaway));
     gl.uniform2f(uniforms.enamelGain,exposure?.[0]??1,exposure?.[1]??1);
     gl.uniform1f(uniforms.showAnatomy,Number(cutaway&&tissues));
-    gl.uniform1f(uniforms.opening,open);gl.uniform4fv(uniforms.tongue,tongue);
+    gl.uniform1f(uniforms.lipAperture,lipAperture);gl.uniform1f(uniforms.opening,open);gl.uniform4fv(uniforms.tongue,tongue);
     // Write depth first so translucent compositing sees only the nearest surface.
     gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
     if(showGrid){gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1,1);}
