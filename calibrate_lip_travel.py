@@ -83,3 +83,15 @@ def calibrate(language):
 if __name__=='__main__':
     for language in sys.argv[1:]:
         calibrate(language)
+
+# Recreate the inputs for node verify-travel.mjs from the local speaker holdout.
+def export_holdout():
+    from tracking import track
+    out = STORE.parent / '验收' / '真人开口'
+    out.mkdir(parents=True,exist_ok=True)
+    for language, speakers in [('zh-CN',['060','139','190']),('en-US',['1001','1006']),('yue-HK',['Lo'])]:
+        clips = list(csv.DictReader((STORE/(language+'.csv')).read_text(encoding='utf-8-sig').splitlines()))
+        for speaker in speakers:
+            clip = next(c for c in clips if c['speaker']==speaker)
+            motion = track(STORE/clip['path'])
+            (out/f'{language}-{speaker}.json').write_text(json.dumps(dict(motion,path=clip['path'])),encoding='utf8')

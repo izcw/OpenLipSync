@@ -388,7 +388,7 @@ def speech(body:Speech):
         cached=STORE/key/'track.json'
         if cached.exists():
             motion=json.loads(cached.read_text(encoding='utf8'))
-            if motion.get('tongueVersion')!=4:
+            if motion.get('tongueVersion')!=5:
                 pcm=ff(['-i',cached.parent/'speech.mp3','-ar','16000','-ac','1','-f','s16le','pipe:1'])
                 align_tongue(motion,Pronunciation(text,VOICES[body.language][0]),pcm)
                 temp=cached.with_suffix('.tongue.tmp')
@@ -400,7 +400,7 @@ def speech(body:Speech):
 
 def align_tongue(motion,pronunciation,pcm):
     align_speech_frames(motion['frames'],pronunciation,pcm,complete=True)
-    motion['tongueVersion']=4
+    motion['tongueVersion']=5
 
 
 def align_speech_frames(frames,pronunciation,pcm,*,complete=False):
@@ -410,7 +410,8 @@ def align_speech_frames(frames,pronunciation,pcm,*,complete=False):
         frame['tongue']=tongue
         frame['language']=pronunciation.locale
         if index>=0:
-            frame['guideGap']=float(pronunciation.lips[index,0])
+            frame['guideLips']=pronunciation.lips[index].tolist()
+            frame['guideGap']=frame['guideLips'][0]
 
 
 def synthesize(folder,reference,text,key,language):

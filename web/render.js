@@ -1,5 +1,5 @@
 // Two observed contours, with smooth interpolation between the measured anchors.
-import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.8';
+import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.9';
 const N=288, LIP=20, LAYERS=44, BACK=19;
 const totalRings=LAYERS+1+BACK;
 const mix = (a,b,t) => a.map((v,k)=>v+(b[k]-v)*t);
@@ -8,10 +8,23 @@ const len = a=>Math.hypot(...a);
 const smoothStep=t=>t*t*(3-2*t);
 const clip=(v,a,b)=>Math.max(a,Math.min(b,v));
 const width=p=>len(diff(p[10],p[0]));
-// Default for synthesized apertures. A tracked reference keeps its measured motion.
-// Median lower-lip travel from frontal video, validated on other speakers.
-const lowerShares={'zh-CN':.60905,'en-US':.82335,'yue-HK':.85};
-const defaultLowerShare=.68;
+// Gap and width are relative to a resting mouth width. The same gesture
+// uses the same distribution in every language. Broad vowels recruit the
+// jaw; spread vowels and smiles lift the upper rim more than pursed ones.
+export function openingShare([gap,span=1,purse=0,contact=0],expression=[],tongue=[]){
+  const smile=((expression[0]||0)+(expression[1]||0)-(expression[2]||0)-(expression[3]||0))*.5;
+  const spread=Math.tanh((span-1)/.115);
+  const round=clip(purse/.12+(expression[8]||0)*.6,0,1);
+  const blade=(tongue[1]??.12)-.12;
+  return clip(.408-.31*gap+.095*spread-.047*round+.11*smile+.045*blade-.06*contact,.21,.49);
+}
+function frameShare(p,neutral,frame={}){
+  const span=Math.max(.001,width(neutral));
+  const gap=Math.max(0,(p[35][1]-p[25][1])/span);
+  const guide=frame.guideLips;
+  return openingShare([Number.isFinite(frame.guideGap) ? .55*gap+.45*frame.guideGap:gap,
+    guide?.[1]??width(p)/span,guide?.[2],guide?.[3]],frame.expression||[],frame.tongue||[]);
+}
 function apertureProfile(p){
   const scale=width(p);
   return [2,3,4,5,6,7,8].map(i=>(p[40-i][1]-p[20+i][1])/scale);
@@ -146,7 +159,7 @@ function lipAxes(points){
 const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 // Transport expression in the current actor's lip axes. Source head motion,
 // absolute size and commissure tilt are already present in the target video.
-export function retarget(frame,neutral,actor,samples,anchorWidth=false,lowerShare=defaultLowerShare){
+export function retarget(frame,neutral,actor,samples,anchorWidth=false,lowerShare=1-frameShare(frame,neutral)){
   const rest=lipAxes(neutral),source=lipAxes(frame),target=lipAxes(actor);
   if(!rest||!source||!target)return actor;
   const relative=source.size/rest.size-1;
@@ -220,24 +233,31 @@ export function referenceContour(frame,neutral,base,samples){
 }
 // Follow the observed lip contact and aperture in the target's lip axes.
 // Preserve the plate's seam shape, depth and vermilion thickness.
-export function portraitContour(frame,neutral,base,samples){
+export function portraitContour(frame,neutral,base,samples,expression){
   const out=retarget(frame,neutral,base,samples,true);
   const from=lipAxes(frame),rest=lipAxes(neutral),target=lipAxes(out);
   if(!from||!rest||!target)return base;
+  const prior=frameShare(frame,neutral,{expression});
+  // Track both lips relative to the head, even when the corners move.
+  // Near contact the ratio is ill-conditioned, so ease back to the prior.
+  const lift=dot(diff(neutral[25],frame[25]),rest.axis[1])/rest.size;
+  const drop=dot(diff(frame[35],neutral[35]),rest.axis[1])/rest.size;
+  const confidence=.85*smoothStep(clip((lift+drop-.018)/.085,0,1));
+  const upper=prior+confidence*(clip(lift/Math.max(.01,lift+drop),.06,.62)-prior);
   let peakGap=0;
   for(let i=1;i<10;i++){
     const u=20+i,l=40-i;
     const gap=Math.max(0,dot(diff(frame[l],frame[u]),from.axis[1])/from.size);
     peakGap=Math.max(peakGap,gap);
-    const seam=(p,axes)=>dot(diff(mix(p[u],p[l],.40),axes.center),axes.axis[1])/axes.size;
+    const seam=(p,axes)=>dot(diff(mix(p[u],p[l],upper),axes.center),axes.axis[1])/axes.size;
     const motion=seam(frame,from)-seam(neutral,rest);
-    const center=mix(base[u],base[l],.40);
+    const center=mix(base[u],base[l],upper);
     const opening=gap<=.38?gap:.38+.12*Math.tanh((gap-.38)/.12);
-    const shift=.045*Math.tanh(motion/.07);
+    const shift=(1-confidence)*.045*Math.tanh(motion/.07);
     // Bring the two rims into actual 3-D contact also in a profile view.
     const contact=1-smoothStep(clip(gap/.055,0,1));
-    const line=mix(out[u],out[l],.40);
-    for(const [index,share] of [[u,-.40],[l,.60]]){
+    const line=mix(out[u],out[l],upper);
+    for(const [index,share] of [[u,-upper],[l,1-upper]]){
       const p=mix(out[index],line,contact);
       const dy=dot(diff(center,p),target.axis[1])+target.size*(shift+share*opening);
       for(let k=0;k<3;k++){
@@ -809,18 +829,19 @@ export function stage(meshCanvas,actorCanvas,invalidate){
   return {
     reset(){yaw=pitch=0;zoom=1;invalidate();},
     draw(frame,neutral,samples,follow,action,cutaway=false,wire=false,inspectTongue=null,showSkin=true,sectioned=false,inspectLips=null,resting=false,tissues=false,tongueGrid=true,referenceVideo=false,language="zh-CN",exposure=null){
-      const lowerShare=lowerShares[inspectLips?language:frame?.language||language]??defaultLowerShare;
+
       const s=action||samples[0];
       mesh.clear([.041,.085,.10]);actor.clear([.91,.93,.92],s);
       const pos=uv=>[uv[0]*2-1,1-uv[1]*2,0];
       actor.vertices([[0,0],[1,0],[0,1],[1,1]].flatMap(u=>[...pos(u),...u,...u]));
       actor.draw(quad,[1,1,1],s.image);
       if(!frame)return;
+      const lowerShare=1-frameShare(frame.p,neutral,frame);
       const pts=frame.p, aspect=meshCanvas.width/meshCanvas.height;
       const base=s.p?s:samples[0];
       let dst;
       if(resting)dst=closedContour(base.p);
-      else if(referenceVideo)dst=portraitContour(pts,neutral,base.p,samples);
+      else if(referenceVideo)dst=portraitContour(pts,neutral,base.p,samples,frame.expression);
       else{
         dst=retarget(pts,neutral,base.p,samples,true,lowerShare);
         if(Number.isFinite(frame.guideGap)){
@@ -861,6 +882,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       let meshLips=referenceVideo&&!resting?referenceContour(pts,neutral,base.p,samples):dst;
       if(inspectLips){
         const [gap,spread,purse,labiodental]=inspectLips;
+        const upperTravel=openingShare(inspectLips,[],inspectTongue||[]);
         const sealed=closedContour(base.p);
         const rounded=clip(purse/.115,0,1);
         meshLips=sealed.map((p,i)=>{
@@ -870,7 +892,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
           // seam, with raised commissures released. Carry the outer lip along
           // by the same displacement to preserve its vermilion thickness.
           const inner=sealed[20+i%20];
-          const travel=(s>0?1-lowerShare:lowerShare)*s*gap*mouthWidth;
+          const travel=(s>0?upperTravel:1-upperTravel)*s*gap*mouthWidth;
           const unrounded=p[1]-travel;
           const oval=p[1]-inner[1]+sealed[25][1]-travel;
           const y=unrounded+(oval-unrounded)*rounded-.040*mouthWidth*labiodental*Math.max(0,s)**2;

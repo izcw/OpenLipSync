@@ -1,5 +1,5 @@
-import {stage,topology,enamelExposure} from './render.js?v=1214.8';
-import {startStream} from './stream.js?v=1214.8';
+import {stage,topology,enamelExposure} from './render.js?v=1214.9';
+import {startStream} from './stream.js?v=1214.9';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
 let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
@@ -74,7 +74,7 @@ async function character(id){
     if(loaded[0].nasalSurface)loaded[0].nasalSurface.profile={
       step:2/29,baseBehindLip:1/29,relief:[0,3,6,7,7,6,4,3,1,0,0].map(px=>px/29)
     };
-    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.8',import.meta.url);
+    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.9',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
   profile=loaded;profileId=id;localStorage.setItem('rigProfile',id);dirty=true;
@@ -385,6 +385,7 @@ function interpolate(a,b,weight){
   if(!a||!b||weight<=0)return a;
   const blend=(p,q)=>p.map((v,j)=>v+(q[j]-v)*weight);
   return {...a,guideGap:Number.isFinite(a.guideGap)&&Number.isFinite(b.guideGap)?a.guideGap+(b.guideGap-a.guideGap)*weight:a.guideGap,
+    guideLips:a.guideLips&&b.guideLips?blend(a.guideLips,b.guideLips):a.guideLips,
     expression:a.expression&&b.expression?blend(a.expression,b.expression):a.expression,tissue:a.tissue&&b.tissue?a.tissue.map((p,i)=>blend(p,b.tissue[i])):a.tissue,
     tongue:a.tongue&&b.tongue?blend(a.tongue,b.tongue):a.tongue,p:a.p.map((p,i)=>blend(p,b.p[i])),r:blend(a.r,b.r),
     origin:blend(a.origin,b.origin),scale:a.scale+(b.scale-a.scale)*weight};
