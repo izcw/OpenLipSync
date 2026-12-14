@@ -64,7 +64,10 @@ const cavity=[];
 const returnSteps=Math.round(.55*(BACK+1));
 const returnEnd=returnSteps/(BACK+1);
 function innerLipFade(t){
-  return smoothStep(clip((t-.17)/(returnEnd-.17),0,1));
+  // Rings compress in depth near the back of the roll. Shade by travel
+  // along the curve so the last few rings don't form a dark stripe.
+  const progress=clip(t/returnEnd,0,1);
+  return smoothStep(.35*progress+.65*Math.sin(progress*Math.PI/2));
 }
 const throatRing=innerWall[innerWall.length-1-returnSteps];
 const lipReturn=backShell.slice(-returnSteps*N*6);
@@ -74,7 +77,7 @@ const lipSurface=triangles.slice(0,LIP*N*6);
 // Each lip samples its own side of the closed seam as the aperture opens.
 function lipStrip(ring,back){
   // Reserve the inner third of the source lip for the curved return.
-  return back?.32*(1-clip(ring/returnEnd,0,1)):.32+.68*smoothStep(ring);
+  return back ? .32*(1-innerLipFade(ring)) : .32+.68*smoothStep(ring);
 }
 function lipMaterialUV(){
   const seam=[453,470,470,464,460,467,462,460,462,460,448];
@@ -673,6 +676,12 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
         }
         if(k===2&&!skin){
           v+=section*(back?rearDepth:-fullness);
+          if(back&&lower&&ringT<returnEnd){
+            // Ease into the inner wall with a quarter-ellipse. Match the
+            // original depth at the shared vestibule ring.
+            const arc=Math.sin(Math.PI*returnEnd)*Math.sin(Math.PI*.5*ringT/returnEnd);
+            v+=(arc-section)*rearDepth*lobe;
+          }
           // Round the visible shoulder of the lip before it turns inward.
           if(ringCount===totalRings&&!back&&!textureUV)
             v-=size*(lower?.023:.014)*lobe*section*(1-t)**2;
@@ -698,13 +707,15 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
         const rimLight=.85+.15*smoothStep(clip(ringT/.45,0,1));
         if(back){
           out[offset+5]=1-innerLipFade(ringT);
-          const seamLight=lipRoll?1-(lower?.21:.28)*lipRoll*lobe:.85;
+          const seamLight=lipRoll?1-(lower?.39:.30)*lipRoll*lobe:.85;
           out[offset+6]=seamLight*(1-.32*innerLipFade(ringT));
         }else if(lipRoll&&!skin){
           // Light rolls over the lower lip and falls away into the wet line.
           // Both the light and the displacement fade out at the commissures.
+          const specimen=ringCount===totalRings;
+          const shadow=specimen ? (lower?.39:.30) : (lower?.21:.28);
           const rollLight=(lower?.14:.055)*section*pad*(1+.55*rounding)-
-            (lower?.21:.28)*(1-smoothStep(clip(ringT/.52,0,1)));
+            shadow*(1-smoothStep(clip(ringT/(specimen?.55:.52),0,1)));
           out[offset+6]=1+rollLight*lipRoll*lobe;
         }else out[offset+6]=skin?1:rimLight-.035*section;
       }
