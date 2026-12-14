@@ -1,5 +1,5 @@
 // Two observed contours, with smooth interpolation between the measured anchors.
-import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.20';
+import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.50';
 const N=288, LIP=20, LAYERS=44, BACK=19;
 const totalRings=LAYERS+1+BACK;
 const mix = (a,b,t) => a.map((v,k)=>v+(b[k]-v)*t);
@@ -126,6 +126,8 @@ function lipMaterialUV(){
 const skinSurface=triangles.slice(LIP*N*6);
 // Circumoral bands, plus oblique paths from the commissures into the cheeks
 // and from the lower lip into the chin. All indices share the driven skin.
+const lipWireColor=[.08,.81,.56];
+const faceWireColor=[.91,.68,.40];
 const muscleLines=[],muscleNodes=[];
 for(let ring=LIP+1;ring<=LAYERS;ring++){
   for(let i=0;i<N;i++)muscleLines.push(ring*N+i,ring*N+(i+1)%N);
@@ -253,6 +255,29 @@ export function captureShare(frame,neutral,expression){
   const drop=dot(diff(frame[35],neutral[35]),rest.axis[1])/rest.size;
   const confidence=.85*smoothStep(clip((lift+drop-.018)/.085,0,1));
   return {upper:prior+confidence*(clip(lift/Math.max(.01,lift+drop),.06,.62)-prior),confidence};
+}
+// Recover expression after the enamel adjustment. The source landmarks
+// are head-local. Measure lift against the upper rim, not the dropping jaw.
+export function matchCornerLift(points,source,scores){
+  const axes=lipAxes(points),ref=lipAxes(source);
+  if(!axes||!ref)return points;
+  const lift=[0,1].map(side=>{
+    const corner=side?30:20;
+    const rise=(source[25][1]-source[corner][1])/ref.size;
+    const smile=(scores?.[side]??0)-(scores?.[side+2]??0);
+    const weight=smoothStep(clip((smile-.10)/.66,0,1));
+    const current=dot(diff(points[25],points[corner]),axes.axis[1])/axes.size;
+    const desired=clip(rise,-.09,.085);
+    return weight*clip(desired-current,-.05,.14);
+  });
+  if(!lift[0]&&!lift[1])return points;
+  return points.map((p,i)=>{
+    // All four corresponding rim points move together, including the
+    // commissure. This preserves contact, lip thickness and aperture.
+    const x=(Math.min(i%20,20-i%20)-5)/5;
+    const travel=axes.size*lift[x>0?1:0]*x*x;
+    return p.map((v,k)=>v-axes.axis[1][k]*travel);
+  });
 }
 export function portraitContour(frame,neutral,base,samples,expression,stableShare){
   const out=retarget(frame,neutral,base,samples,true);
@@ -385,12 +410,12 @@ function lipEdgeSpread(s){
   opticalWidths.set(s.image,{time:now,width:s.width,height:s.height,sigma});
   return sigma;
 }
-function webgl(canvas) {
-  const gl=canvas.getContext('webgl',{alpha:false,antialias:true,stencil:true,depth:true,preserveDrawingBuffer:true});
+function webgl(canvas,frontFill=false) {
+  const gl=canvas.getContext('webgl',{alpha:!frontFill,premultipliedAlpha:false,antialias:true,stencil:true,depth:true,preserveDrawingBuffer:true});
   if(!gl) throw Error('当前浏览器不支持 WebGL。');
   const program=gl.createProgram();
   for(const [type,src] of [[gl.VERTEX_SHADER,`
-    attribute vec3 pos,lipMap; attribute vec2 uvA,uvB; varying vec2 a,b; varying float depth,feather,lipWeight; uniform float perimeter;uniform mediump float pointSize;varying float tone;
+    attribute vec3 pos,lipMap; attribute vec2 uvA,uvB; varying vec2 a,b; varying float depth,feather,lipWeight; uniform float perimeter,lineOpacity;uniform mediump float pointSize;varying float tone;
     varying float liningMix;
     void main(){
       gl_Position=vec4(pos,1.);
@@ -400,7 +425,7 @@ function webgl(canvas) {
       b=lipMap.x>0.?lipMap.xy:uvB;
       lipWeight=lipMap.z;
       depth=pos.z;
-      feather=perimeter>.5?uvB.x:1.;
+      feather=lineOpacity*(perimeter>.5?uvB.x:1.);
       liningMix=perimeter>.5?0.:1.-uvB.x;
     }`],
     [gl.FRAGMENT_SHADER,`precision mediump float;
@@ -418,7 +443,8 @@ function webgl(canvas) {
       }
       gl_FragColor=vec4(sqrt(sum),1.-smoothstep(.65,1.,length(2.*a-1.)));return;
     }
-    vec3 c=textured>.5?texture2D(texA,a).rgb:color*(.95-.36*depth);
+    vec4 texel=textured>.5?texture2D(texA,a):vec4(1.);
+    vec3 c=textured>.5?texel.rgb:color*(.95-.36*depth);
     if(blend>0.)c=mix(c,texture2D(texB,b).rgb,blend);
     if(lipWeight>.0){
       c=mix(c,texture2D(texB,b).rgb,lipWeight*.86);
@@ -427,7 +453,7 @@ function webgl(canvas) {
     c*=mix(1.,tone,sculpt*(1.-.78*lipWeight));
     if(textured>.5 && sculpt>.5 && liningMix>0.)
       c=mix(c,vec3(.33,.137,.145)*(.95-.36*depth)*.81,liningMix);
-    gl_FragColor=vec4(c,feather);}`]]){
+    gl_FragColor=vec4(c,feather*texel.a);}`]]){
     const sh=gl.createShader(type); gl.shaderSource(sh,src); gl.compileShader(sh);
     if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));
     gl.attachShader(program,sh);
@@ -445,10 +471,10 @@ function webgl(canvas) {
       gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,n,gl.FLOAT,false,28,offset);
     }
   }
-  const oral=oralRenderer(gl);
+  const oral=oralRenderer(gl,frontFill);
   let uploadedVideo=null;
   const un=name=>gl.getUniformLocation(program,name);
-  const uniforms=Object.fromEntries(['texA','texB','textured','blend','color','perimeter','sculpt','pointSize'].map(k=>[k,un(k)]));
+  const uniforms=Object.fromEntries(['texA','texB','textured','blend','color','perimeter','lineOpacity','sculpt','pointSize'].map(k=>[k,un(k)]));
   gl.uniform1i(uniforms.texA,0);gl.uniform1i(uniforms.texB,1);
   const indices=new Map(),textures=new WeakMap();
   let opticalTexture;
@@ -460,16 +486,22 @@ function webgl(canvas) {
     gl.activeTexture(gl.TEXTURE0+unit);
     if(image&&image===opticalTexture){gl.bindTexture(gl.TEXTURE_2D,image);return;}
     if(!image){gl.bindTexture(gl.TEXTURE_2D,blank);return;}
-    if(!textures.has(image)){
-      const tex=gl.createTexture();textures.set(image,tex);gl.bindTexture(gl.TEXTURE_2D,tex);
+    const width=image.videoWidth||image.width,height=image.videoHeight||image.height;
+    const previous=textures.get(image);
+    if(!previous||previous.width!==width||previous.height!==height){
+      if(previous)gl.deleteTexture(previous.tex);
+      const tex=gl.createTexture();textures.set(image,{tex,width,height,revision:image.revision});gl.bindTexture(gl.TEXTURE_2D,tex);
       for(const [p,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])
         gl.texParameteri(gl.TEXTURE_2D,p,v);
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,image);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);
 
     }else {
-      gl.bindTexture(gl.TEXTURE_2D,textures.get(image));
-      if(image!==uploadedVideo&&(image instanceof HTMLCanvasElement||image instanceof HTMLVideoElement&&image.readyState>=2))
-        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGB,gl.UNSIGNED_BYTE,image);
+      gl.bindTexture(gl.TEXTURE_2D,previous.tex);
+      if(image!==uploadedVideo&&(image instanceof HTMLCanvasElement||image instanceof HTMLVideoElement&&image.readyState>=2)&&
+        (image.revision===undefined||previous.revision!==image.revision)){
+        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,image);
+        previous.revision=image.revision;
+      }
     }
     if(image instanceof HTMLVideoElement||image instanceof HTMLCanvasElement)uploadedVideo=image;
   }
@@ -518,7 +550,7 @@ function webgl(canvas) {
       this.vertices([[0,0],[1,0],[0,1],[1,1]].flatMap(([u,v])=>[
         2*(x+w*u)/canvas.width-1,2*(y+h*v)/canvas.height-1,0,u,v,0,0]));
       gl.uniform2f(opticalStep,sigma/w,sigma/h);
-      gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+      gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
       this.draw(quad,[1,1,1],opticalTexture);
       gl.disable(gl.BLEND);gl.uniform2f(opticalStep,0,0);
     },
@@ -536,10 +568,12 @@ function webgl(canvas) {
       }else{
         gl.disableVertexAttribArray(lipAttribute);gl.vertexAttrib3f(lipAttribute,0,0,0);
       }
-      gl.uniform1f(uniforms.perimeter,feather?1:0);if(feather){gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);}
+      gl.uniform1f(uniforms.lineOpacity,wire?.70:1);
+      gl.uniform1f(uniforms.perimeter,feather?1:0);
+      if(feather||wire){gl.enable(gl.BLEND);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA);}
       gl.uniform3fv(uniforms.color,color);gl.uniform1f(uniforms.textured,imA?1:0);gl.uniform1f(uniforms.blend,blend);
       gl.uniform1f(uniforms.sculpt,Number(sculpt));gl.uniform1f(uniforms.pointSize,pointSize);
-      gl.drawElements(pointSize>1?gl.POINTS:wire?gl.LINES:gl.TRIANGLES,ids.length,gl.UNSIGNED_SHORT,0);if(feather)gl.disable(gl.BLEND);
+      gl.drawElements(pointSize>1?gl.POINTS:wire?gl.LINES:gl.TRIANGLES,ids.length,gl.UNSIGNED_SHORT,0);if(feather||wire)gl.disable(gl.BLEND);
     }
   };
 }
@@ -588,7 +622,7 @@ function specimenRim(points,size){
   return {x:(right+left)/2,y:(bottom+top)/2,rx:(right-left)/2+pad,ry:(bottom-top)/2+pad};
 }
 function skinMargin(side,vertical,size,specimen){
-  const horizontal=specimen ? .46 : .44, height=(specimen||vertical>0) ? .46 : .23;
+  const horizontal=specimen ? .46 : .64, height=specimen ? .46 : vertical>0 ? .67 : .28;
   return [size*horizontal*side,size*height*vertical,size*(.09*side*side+.045*Math.abs(vertical))];
 }
 function rimSide(side,vertical){
@@ -649,7 +683,9 @@ const ringProfile=Array.from({length:totalRings},(_,j)=>{
   const ringT=back?1-(j-LAYERS)/(BACK+1):skin?(j-LIP)/(LAYERS-LIP):j/LIP;
   const t=skin?ringT:smoothStep(ringT);
   return {back,skin,ringT,t,section:skin?0:Math.sin(Math.PI*ringT),
-    envelope:skin?(1-t)**2:1,spread:skin?t*(1-t)**2:0};
+    envelope:skin?(1-t)**2:1,spread:skin?t*(1-t)**2:0,
+    portraitOpacity:skin?1-smoothStep(clip((t-.32)/.68,0,1)):1,
+    portraitSpread:skin?1.6*t*(1-t):0};
 });
 // Sample the cubic contours once per angular column. Project directly into the reusable GPU upload.
 // Front and rear surfaces share their boundary vertices. The outer skin patch
@@ -662,6 +698,7 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
   const upperLipDepth=(rest[5][2]-c[2])/size;
   const axes=[[1,0,0],[0,1,0],[0,0,1]].map(p=>diff(project(p),o));
   const jaw=diff(points[35],rest[35]),upper=diff(points[5],rest[5]);
+  const portrait=ringCount===LAYERS+1;
   const corners=[diff(points[0],rest[0]),diff(points[10],rest[10])];
   const purse=clip(1-width(points)/size,-.30,.32);
   for(let i=0;i<N;i++){
@@ -688,7 +725,8 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
       const lateral=tissueMotion[side<0?0:1],medial=tissueMotion[lower?3:2];
       for(let k=0;k<3;k++){
         const measured=size*(lateral[k]*cheek+medial[k]*(1-cheek));
-        muscle[k]=.28*muscle[k]+.72*measured;
+        const weight=portrait?.4:.72;
+        muscle[k]+=(measured-muscle[k])*weight;
       }
     }
     if(expression){
@@ -697,7 +735,10 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
       muscle[2]+=size*cheek*(.09*expression[4+sideIndex]-.13*expression[9]);
     }
     for(let j=0;j<ringCount;j++){
-      const {skin,back,ringT,t,section,envelope,spread}=ringProfile[j];
+      const {skin,back,ringT,t,section,envelope,spread,portraitOpacity,portraitSpread}=ringProfile[j];
+      // The portrait samples the actor's own skin. Keep it opaque through
+      // the active region and pin the nose base sooner than the lower jaw.
+      const mobility=portrait?portraitSpread*(1-.68*Math.max(0,-vertical)):spread;
       // Interpolate between the moving vermilion and fixed skin border.
       // A second large displacement here can turn the annulus inside out
       // when the lower lip approaches the chin in an open vowel.
@@ -738,7 +779,7 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
       let lipX,lipY;
       for(let k=0;k<3;k++){
         const border=rim&&k<2?outer[k]:base[k];
-        let v=skin?outer[k]+(border+margin[k]-outer[k])*t+clip(muscle[k],-.12*size,.12*size)*spread:
+        let v=skin?outer[k]+(border+margin[k]-outer[k])*t+clip(muscle[k],-.12*size,.12*size)*mobility:
           inner[k]+(outer[k]-inner[k])*t;
         if(!skin&&ringCount===totalRings&&!textureUV){
           // Carry the crest into the opening on both surfaces. The larger
@@ -781,7 +822,7 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
       }
       if(material){
         out[offset+3]=material[(j*N+i)*2];out[offset+4]=material[(j*N+i)*2+1];
-        out[offset+5]=envelope;
+        out[offset+5]=portrait?portraitOpacity:envelope;
         // Both surfaces meet at the same value and tangent at the wet line.
         const rimLight=.85+.15*smoothStep(clip(ringT/.45,0,1));
         if(back){
@@ -802,7 +843,7 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
   }
 }
 export function stage(meshCanvas,actorCanvas,invalidate){
-  const mesh=webgl(meshCanvas),actor=webgl(actorCanvas);
+  const mesh=webgl(meshCanvas,true),actor=webgl(actorCanvas);
   let yaw=0,pitch=0,zoom=1,drag=null;
   const cachedUV=new WeakMap(),specimenUV=new WeakMap(),specimens=new WeakMap();
   const surface=new Float32Array(topology.vertices*7),view=new Float32Array(surface.length);
@@ -856,6 +897,29 @@ export function stage(meshCanvas,actorCanvas,invalidate){
     return cache.get(sample.p);
   }
   const pos=uv=>[uv[0]*2-1,1-uv[1]*2,0];
+  // A stationary perspective floor, independent of the rig's head pose.
+  const floorLines=Uint16Array.from({length:(49+18)*2},(_,i)=>i);
+  const floorVertices=new Float32Array(floorLines.length*7);
+  let floorAspect=0;
+  function drawFloor(){
+    const aspect=meshCanvas.width/meshCanvas.height;
+    if(aspect!==floorAspect){
+      floorAspect=aspect;
+      let offset=0;
+      const point=(x,z)=>{
+        const d=1/(1+.17*z);
+        floorVertices.set([x*d/Math.max(1,aspect),-.18-.83*d,0,0,0,
+          .42*smoothStep(clip((d-.25)/.75,0,1)),1],offset);
+        offset+=7;
+      };
+      for(let i=-24;i<=24;i++){point(i*.25,0);point(i*.25,18);}
+      for(let z=1;z<=18;z++){point(-6,z);point(6,z);}
+    }
+    mesh.depthWrite(false);
+    mesh.vertices(floorVertices);
+    mesh.draw(floorLines,[.34,.43,.43],null,null,0,true,true);
+    mesh.depthWrite(true);
+  }
   // Composition accepts only an actor and the solved rig, never a reference
   // frame, reference pixels or detector scores. Orbit controls stay local.
   function compose(s,rig){
@@ -915,7 +979,8 @@ export function stage(meshCanvas,actorCanvas,invalidate){
     draw(frame,neutral,samples,follow,action,cutaway=false,wire=false,inspectTongue=null,showSkin=true,sectioned=false,inspectLips=null,resting=false,tissues=false,tongueGrid=true,referenceVideo=false,language="zh-CN",exposure=null){
 
       const s=action||samples[0];
-      mesh.clear([.041,.085,.10]);actor.clear([.91,.93,.92],s);
+      mesh.clear([.067,.067,.067]);actor.clear([.93,.93,.93],s);
+      drawFloor();
 
       actor.vertices([[0,0],[1,0],[0,1],[1,1]].flatMap(u=>[...pos(u),...u,...u]));
       actor.draw(quad,[1,1,1],s.image);
@@ -981,6 +1046,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
           return p.map((v,k)=>v-axis[k]*travel*weight);
         });
       }
+      if(referenceVideo&&!resting)dst=matchCornerLift(dst,pts,frame.expression);
       const lipSpread=clip((width(dst)/mouthWidth-.93)*2,0,1);
       const tongue=frame.tongue||[.08,.12+.34*lipSpread,.13,.10-.65*aperture];
       const rounding=inspectLips?clip(inspectLips[2]/.115,0,1):clip((1-width(pts)/Math.max(.001,width(neutral)))*4+
@@ -1137,10 +1203,10 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         mesh.offset(false);
         if(wire&&frontVisible){
           if(showSkin){
-            mesh.draw(muscleLines,[.65,.46,.28],null,null,0,true);
-            mesh.draw(muscleNodes,[.87,.67,.44],null,null,0,false,false,false,2.4);
+            mesh.draw(muscleLines,faceWireColor,null,null,0,true);
+            mesh.draw(muscleNodes,[1,.84,.57],null,null,0,false,false,false,2.4);
           }
-          mesh.draw(lines,[.25,.68,.67],null,null,0,true);
+          mesh.draw(lines,lipWireColor,null,null,0,true);
           mesh.draw(nodes,[.75,1,.91],null,null,0,false,false,false,2.6);
         }
         mesh.mask(1);mesh.depthWrite(false);mesh.colorWrite(false);mesh.draw(innerOpening,[0,0,0]);
@@ -1177,10 +1243,18 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       if(cutaway&&wire){
         fillSurface(view,meshLips,base.p,p=>anatomical(p.map((v,k)=>(v-mouthOrigin[k])/mouthWidth)),native,rig.tissue,rig.expression,null,rim,false,0,0,dental);
         mesh.vertices(view);mesh.depth(true);
-        if(showSkin)mesh.draw(muscleLines,[.46,.36,.26],null,null,0,true);
-        mesh.draw(lines,[.24,.58,.57],null,null,0,true);
+        if(showSkin)mesh.draw(muscleLines,faceWireColor,null,null,0,true);
+        mesh.draw(lines,lipWireColor,null,null,0,true);
         mesh.draw(nodes,[.64,.83,.77],null,null,0,false,false,false,1.8);
         mesh.depth(false);
+      }
+      // Compress wide openings in portrait space around the same anchor
+      // for lips, lining and teeth. Keep the resting texture at native scale.
+      if(referenceVideo&&!resting){
+        const weight=smoothStep(clip((meshGap-.10)/.24,0,1));
+        const scale=1-weight*(.075+.045*clip(rounding,0,1));
+        rig.lips=meshLips.map(p=>p.map((v,k)=>mouthOrigin[k]+(v-mouthOrigin[k])*scale));
+        rig.mouthWidth*=scale;
       }
       return compose(s,rig);
     }

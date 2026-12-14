@@ -49,7 +49,7 @@ function plate(lower,side,along,outer){
   const x=side*(extent+outer*.027);
   const h=archHollow(x,z), mid=1-side*side;
   const rugae=.0035*(1+Math.cos(65*z-5*side*side))*Math.exp(-((z-.37)**2)/.010)*mid*mid;
-  const retromolar=Math.min(1,Math.max(0,(z-.9228611)/.30));
+  const retromolar=smooth(Math.min(1,Math.max(0,(z-.90)/.38)));
   const inner=lower?.218+.062*h+.038*retromolar:tongueCeiling(x,z)-rugae;
   // The anterior end lies inside the gingival ridge. Build thickness
   // progressively behind it to avoid a second shelf below the gum.
@@ -463,13 +463,14 @@ export const tongueMotionGLSL=`
   }
   // The retromolar floor spans from the last rotating molar to a fixed
   // posterior attachment. Its depth stays monotone as the jaw opens.
-  const float floorStart=.9228611;
-  vec2 floorRim(float x,float angle){
-    return hinge(vec2(.218+.062*hollow(vec3(x,0.,floorStart)),floorStart),angle);
-  }
-  vec2 posteriorFloor(float x,float t,vec2 rim){
-    float h=.218+.062*hollow(vec3(x,0.,floorStart));
-    return mix(rim,vec2(h+.038,floorStart+.30),t);
+  const float floorStart=.90;
+  const float floorEnd=1.28;
+  vec2 posteriorFloor(vec2 rim,float endHeight,float t,float angle){
+    // Cubic Hermite profile matches the jaw tangent and levels at the back.
+    float span=floorEnd-rim.y;
+    float y=mix(rim.x,endHeight,smoothstep(0.,1.,t))
+      -span*tan(angle)*t*(1.-t)*(1.-t);
+    return vec2(y,rim.y+span*t);
   }
   vec2 tongueAxis(float z,float angle,vec4 g){
     float tip=1.-smoothstep(.27,.65,z);
@@ -506,10 +507,11 @@ export const tongueMotionGLSL=`
     float edge=smoothstep(.045,.205,abs(rest.x));
     yz.x+=.041*edge*g.x*(1.-smoothstep(.36,.62,rest.z));
     vec3 p=vec3(rest.x,yz);
-    vec2 rim=floorRim(p.x,angle);
+    float base=.218+.062*hollow(vec3(p.x,0.,floorStart));
+    vec2 rim=hinge(vec2(base,floorStart),angle);
     if(p.z>=rim.y){
-      float t=clamp((p.z-rim.y)/(floorStart+.30-rim.y),0.,1.);
-      p.y=min(p.y,posteriorFloor(p.x,t,rim).x-.004);
+      float t=clamp((p.z-rim.y)/(floorEnd-rim.y),0.,1.);
+      p.y=min(p.y,posteriorFloor(rim,base+.038,t,angle).x-.004);
     }else{
       vec2 local=hinge(p.yz,-angle);
       local.x=min(local.x,.218+.062*hollow(vec3(p.x,local))-.004);
@@ -525,7 +527,7 @@ export const tongueMotionGLSL=`
     return bendTongue(rest,angle,g,direction);
   }`;
 
-export function oralRenderer(gl){
+export function oralRenderer(gl,frontFill=false){
   const program=gl.createProgram();
   const sources=[[gl.VERTEX_SHADER,`attribute vec3 position,normal,pigment;
     attribute vec2 joint; uniform mat4 projection; uniform float opening,lipAperture; uniform vec4 tongue; uniform vec2 enamelGain;
@@ -535,11 +537,12 @@ export function oralRenderer(gl){
       vec2 yz=p.yz-vec2(-.05,.78);
       p.yz=vec2(cos(angle)*yz.x-sin(angle)*yz.y,sin(angle)*yz.x+cos(angle)*yz.y)+vec2(-.05,.78);
       if(position.z>floorStart && joint.y!=1. && joint.y!=3.){
-        float t=clamp((position.z-floorStart)/.30,0.,1.);
-        vec2 rim=vec2(.218+.062*hollow(vec3(position.x,0.,floorStart)),floorStart);
-        vec2 moved=posteriorFloor(position.x,t,floorRim(position.x,atan(opening/.68)));
-        vec2 neutral=posteriorFloor(position.x,t,rim);
-        p.yz=position.yz+joint.x*(moved-neutral);
+        // Ease both sides of the section into the stationary rear wall.
+        float t=clamp((position.z-floorStart)/(floorEnd-floorStart),0.,1.);
+        float base=position.y-.038*smoothstep(0.,1.,t);
+        vec2 rim=hinge(vec2(base,floorStart),angle);
+        p.yz=posteriorFloor(rim,base+.038,t,angle);
+        p.z+=max(0.,position.z-floorEnd);
       }
       vec2 direction=vec2(-sin(angle),cos(angle));
       if(joint.y==1. || joint.y==3.)p=bendTongue(position,angle,tongue,direction);
@@ -571,11 +574,16 @@ export function oralRenderer(gl){
         float shelter=smoothstep(.24,.88,p.z)*.35+.10*smoothstep(.16,.36,abs(p.x));
         ambient*=1.-shelter*(1.-inspection);
       }
+      // Broad frontal bounce on the inspection model only.
+      float fill=${frontFill?'1.0':'0.0'}*(1.-.70*inspection)*smoothstep(.005,.09,lipAperture);
+      float wrap=clamp((.65-n.z)/1.65,0.,1.);
+      ambient+=fill*(1.-ambient)*mix(.06,.49+.09*joint.x,enamel)
+               *(.55+.45*wrap)*(1.-.84*smoothstep(.23,.58,position.z));
       shade=(albedo*light+vec3(.045+.065*enamel)*sheen+vec3(glaze)*enamel)*ambient;}`],
     [gl.FRAGMENT_SHADER,`precision mediump float; varying vec3 shade;varying mediump vec3 cheekCoord;varying mediump float section;uniform float opacity,wire;
       void main(){if(section>0.)discard;
       if(wire>1.5 && distance(gl_PointCoord,vec2(.5))>.5)discard;
-      vec3 c=wire>1.5?vec3(.76,1.,.92):wire>.5?vec3(.19,.60,.59):shade;
+      vec3 c=wire>1.5?vec3(1.,.76,.89):wire>.5?vec3(.96,.44,.71):shade;
       // Illustrate the superficial motor branches on the exposed cheek.
       // These local tissue coordinates follow the jaw with the cheek itself.
       if(cheekCoord.z>.5){
@@ -628,7 +636,7 @@ export function oralRenderer(gl){
     gl.drawElements(gl.TRIANGLES,faces.length-first,gl.UNSIGNED_SHORT,first*2);
     if(showGrid){
       gl.disable(gl.POLYGON_OFFSET_FILL);
-      gl.uniform1f(uniforms.wire,1);gl.uniform1f(uniforms.opacity,.48);
+      gl.uniform1f(uniforms.wire,1);gl.uniform1f(uniforms.opacity,.70);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,grid);gl.drawElements(gl.LINES,tongueEdges.length,gl.UNSIGNED_SHORT,0);
       gl.uniform1f(uniforms.opacity,.95);gl.uniform1f(uniforms.wire,2);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,points);gl.drawElements(gl.POINTS,tonguePoints.length,gl.UNSIGNED_SHORT,0);

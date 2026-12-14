@@ -33,12 +33,12 @@ const out='../../output/口型网格实验/验收/';
  await p.reload();await ready();assert(await p.isChecked('#slowDemo'));
  assert.equal(await p.locator('#assetCards img').count(),4);
  await p.click('#openAssets');
- const prior=await p.inputValue('#personList');
+ const prior=await p.getAttribute('#personList [aria-pressed=true]','data-person');
  await p.locator('#assetCards input').nth(2).setInputFiles(path.join(dir,fs.readdirSync(dir).sort()[4]));
- await p.waitForFunction(id=>document.querySelector('#assets').open&&document.querySelector('#personList').value!==id,prior);
+ await p.waitForFunction(id=>document.querySelector('#assets').open&&document.querySelector('#personList [aria-pressed=true]').dataset.person!==id,prior);
  assert.equal(await p.locator('#assetCards img').count(),4);
  await p.click('#closeAssets');
- await p.selectOption('#personList','ayang');await p.waitForFunction(()=>document.querySelectorAll('#assetCards img').length===10);
+ await p.click('#ayang');await p.waitForFunction(()=>document.querySelectorAll('#assetCards img').length===10);
  console.log('双预览开合与复位、慢速记忆、人物素材切换通过');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

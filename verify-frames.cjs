@@ -29,7 +29,7 @@ async function capture(){
     await page.waitForFunction(()=>document.querySelector('#state').textContent.includes('已就绪') &&
       ['ref','action'].every(id=>document.getElementById(id).readyState>=2));
     for(const id of ['wire','tongueGrid','trace'])await page.locator('#'+id).uncheck();
-    await page.locator('#follow').selectOption('actor');
+    await page.locator('#follow input[value="actor"]').check();
     const times=await page.evaluate(async()=>{
       const source=await (await fetch('/data/demo/track.json')).json();
       const get=id=>document.getElementById(id);

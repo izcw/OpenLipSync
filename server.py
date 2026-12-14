@@ -30,7 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from tracking import ROOT, detector, measure, predict, track, train_speech
+from tracking import actor_region, find_actor_region, ROOT, detector, measure, predict, track, train_speech
 from mandarin import Pronunciation, gesture, lip_goal, REST_LIPS
 
 HERE = Path(__file__).resolve().parent
@@ -66,7 +66,7 @@ def ff(args):
     return result.stdout
 
 
-def bundle(folder, src, audio=None):
+def bundle(folder, src, audio=None, *, actor=False):
     args=['-i',src]
     if audio:
         args+=['-i',audio]
@@ -75,7 +75,11 @@ def bundle(folder, src, audio=None):
            '-fps_mode','vfr','-c:v','libx264','-threads','2','-preset','veryfast','-crf','17',
            '-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart',folder/'clip.mp4']
     ff(args)
-    data=track(folder/'clip.mp4')
+    clip=folder/'clip.mp4'
+    region=find_actor_region(clip) if actor else None
+    data=track(clip,region)
+    if actor:
+        return data,region
     try:
         pcm=ff(['-i',folder/'clip.mp4','-vn','-ar','16000','-ac','1','-f','s16le','pipe:1'])
     except ValueError:
@@ -83,8 +87,7 @@ def bundle(folder, src, audio=None):
     (folder/'audio.pcm').write_bytes(pcm)
     data['hasAudio']=bool(len(pcm)>3200 and np.frombuffer(pcm,dtype='<i2').std()>10)
     (folder/'track.json').write_text(json.dumps(data,separators=(',',':')),encoding='utf8')
-    if data['hasAudio'] and sum(f is not None for f in data['frames'])>=12:
-        save_fit(folder,data,pcm)
+    # Speech fits are prepared only for the curated examples.
 
 
 def save_fit(folder, reference, pcm):
@@ -94,7 +97,7 @@ def save_fit(folder, reference, pcm):
     tmp.replace(folder/'speech-fit.npz')
 
 
-def profile(folder, paths):
+def profile(folder, paths, poses=None, region=None):
     samples=[]
     with detector() as model:
         for path in paths:
@@ -104,7 +107,10 @@ def profile(folder, paths):
             h,w=img.shape[:2]
             ratio=min(1,800/max(h,w))
             img=cv2.resize(img,(round(w*ratio),round(h*ratio)),interpolation=cv2.INTER_AREA)
-            pose=measure(model,img,include_nose=not samples)
+            pose=poses[len(samples)] if poses else measure(model,img,include_nose=not samples)
+            if poses and not samples:
+                face=measure(model,actor_region(img,region),include_nose=True)
+                if face:pose={**pose,'nasalSurface':face['nasalSurface']}
             if not pose:
                 raise ValueError(f'第 {len(samples)+1} 张图片未检测到清晰人脸。')
             name=f'sample-{len(samples)}.jpg'
@@ -154,7 +160,7 @@ def save_reference_tongue(path, motion, poses, text, source):
 
 @app.get('/data/{key}/{name}')
 def data(key:str,name:str):
-    allowed=name in ('clip.mp4','track.json','profile.json','speech.mp3') or (
+    allowed=name in ('actor.webm','clip.mp4','track.json','profile.json','speech.mp3') or (
         name.startswith('sample-') and name.endswith('.jpg') and name[7:-4].isdigit())
     path=resource(key)/name
     if not allowed or not path.is_file():
@@ -296,14 +302,48 @@ def articulation(key:str,language:Language="zh-CN"):
             'tongue':guide.poses.tolist(), 'lips':guide.lips.tolist()}
 
 
-def ingest(files, is_video):
+def actor_profile(folder, src, webm):
+    motion,region=bundle(folder,src,actor=True)
+    valid=[]
+    for index,f in enumerate(motion['frames']):
+        if f:
+            p=np.asarray(f['p'])
+            gap=np.linalg.norm(p[25]-p[35])/max(.001,np.linalg.norm(p[0]-p[10]))
+            valid.append((gap,index))
+    if len(valid)<2 or motion['coverage']<.8:
+        raise ValueError('请使用单人正脸清晰、连续可见的人物视频。')
+    if motion['times'][-1]>180000:
+        raise ValueError('人物视频请控制在 3 分钟以内。')
+    valid.sort()
+    picks=[valid[i][1] for i in np.linspace(0,len(valid)-1,min(10,len(valid)),dtype=int)]
+    cap=cv2.VideoCapture(str(folder/'clip.mp4'))
+    try:
+        paths=[]
+        for i,index in enumerate(picks):
+            cap.set(cv2.CAP_PROP_POS_FRAMES,index)
+            ok,frame=cap.read()
+            if not ok:raise ValueError('人物视频取帧失败。')
+            path=src.parent/f'pose-{i}.png'
+            cv2.imencode('.png',frame)[1].tofile(str(path))
+            paths.append(path)
+    finally:
+        cap.release()
+    profile(folder,paths,[motion['frames'][i] for i in picks],region)
+    if webm:
+        # Keep the original alpha plane. H.264 above is for landmark analysis only.
+        src.rename(folder/'actor.webm')
+    motion['actorFile']='actor.webm' if webm else 'clip.mp4'
+    (folder/'track.json').write_text(json.dumps(motion,separators=(',',':')),encoding='utf8')
+
+
+def ingest(files, is_video, *, actor=False, webm=False):
     if not files or (not is_video and not 2<=len(files)<=20):
         raise HTTPException(400,'请选择 2 至 20 张形象照片，第一张为闭口正面照。')
     try:
         with TemporaryDirectory(dir=STORE) as tmp:
             folder=Path(tmp)
             paths=[]
-            digest=hashlib.sha256(b'video-v2-60hz' if is_video else b'profile-v1')
+            digest=hashlib.sha256(b'actor-webm-v1' if webm else b'actor-video-v1' if actor else b'video-v2-60hz' if is_video else b'profile-v1')
             total=0
             for i,upload in enumerate(files):
                 path=folder/f'input-{i}'
@@ -322,7 +362,9 @@ def ingest(files, is_video):
                 if not (STORE/key).exists():
                     stage=folder/'processed'
                     stage.mkdir()
-                    if is_video:
+                    if actor:
+                        actor_profile(stage,paths[0],webm)
+                    elif is_video:
                         bundle(stage,paths[0])
                     else:
                         profile(stage,paths)
@@ -339,6 +381,12 @@ def reference(file:UploadFile=File()):
 
 @app.post('/api/profile')
 def train(files:list[UploadFile]=File()):
+    videos=[f for f in files if (f.content_type or '').startswith('video/') or
+            Path(f.filename or '').suffix.lower() in ('.webm','.mp4','.mov','.m4v','.avi','.mkv','.wmv')]
+    if videos:
+        if len(files)!=1:raise HTTPException(400,'一次请选择一个人物视频，或单独上传照片组。')
+        webm=(videos[0].filename or '').lower().endswith('.webm') or videos[0].content_type=='video/webm'
+        return ingest(files,True,actor=True,webm=webm)
     return ingest(files,False)
 
 

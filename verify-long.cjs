@@ -8,23 +8,42 @@ const assert=require('node:assert/strict');
     p.on('pageerror',e=>errors.push(e.message));
     await p.goto('http://127.0.0.1:18779');
     await p.waitForFunction(()=>document.querySelector('#state').textContent.includes('就绪'));
-    for(const key of ['zhStudio','zhFestival','hkStudio','enStudio','longStar','longEn','longZh','longYue','broadcastHK','broadcastHai','broadcastPan']){
-      if(key==='longStar')await p.locator('#otherClips summary').click();
+    assert.equal(await p.locator('#otherClips').count(),0);
+    for(const key of ['zhStudio','hkStudio','enStudio']){
       await p.click('#'+key);
       await p.waitForFunction(k=>document.getElementById(k).ariaPressed==='true'&&document.querySelector('#ref').readyState>=2,key);
       await p.click('#play');
       await p.waitForFunction(()=>document.querySelector('#ref').currentTime>.25);
       await p.click('#play');
-      const report=await p.evaluate(async()=>{
+      const oblique=key==='hkStudio'&&!process.argv.includes('--frontal-only');
+      const report=await p.evaluate(async oblique=>{
         const v=document.querySelector('#ref');
         const app=document.querySelector('script[type=module]').src;
-        const {stabilizeCapture}=await import(app);
-        const {captureShare,portraitContour}=await import(app.replace('app.js','render.js'));
+        const {stabilizeCapture,bridgeOcclusions}=await import(app);
+        const {captureShare,portraitContour,matchCornerLift}=await import(app.replace('app.js','render.js'));
         const data=await (await fetch(v.src.replace('clip.mp4','track.json'))).json();
         stabilizeCapture(data);
+        const samples=await (await fetch('/data/ayang/profile.json')).json();
+        let smiles=0,inverted=0,bridged=0;
+        bridgeOcclusions(data);
+        for(const f of data.frames){
+          if(![...f.r,...f.p.flat()].every(Number.isFinite))throw Error('Invalid mesh input');
+          if(f.occluded){bridged++;continue;}
+          const a=portraitContour(f.p,data.neutral,samples[0].p,samples,f.expression,f.stableShare);
+          const b=matchCornerLift(a,f.p,f.expression);
+          for(let i=21;i<30;i++)for(let k=0;k<3;k++){
+            if(Math.abs((a[60-i][k]-a[i][k])-(b[60-i][k]-b[i][k]))>1e-7)throw Error('Smile changed aperture');
+          }
+          if(f.expression&&Math.min(f.expression[0],f.expression[1])>.76&&f.p[20][1]+f.p[30][1]<2*f.p[25][1]){
+            smiles++;
+            if(b[20][1]+b[30][1]>b[25][1]+b[35][1])inverted++;
+          }
+        }
         let before=0,after=0,n=0,changed=0;
         const series=data.frames.map(f=>{
-          if(!f||Math.max(Math.abs(f.r[2]),Math.abs(f.r[5]))>.24)return null;
+          if(f.occluded||Math.abs(f.r[5])>.24)return null;
+          const yaw=Math.abs(f.r[2]);
+          if(oblique?(yaw<=.24||yaw>.45):yaw>.24)return null;
           const raw=captureShare(f.p,data.neutral,f.expression).upper;
           const filtered=f.stableShare?.upper??raw;
           if(raw!==filtered){
@@ -44,10 +63,11 @@ const assert=require('node:assert/strict');
           const reversal=j=>Math.max(0,Math.min(a[j],c[j])-b[j],b[j]-Math.max(a[j],c[j]));
           before+=reversal(0);after+=reversal(1);n++;
         }
-        return {seconds:v.duration,frames:series.length,coverage:data.coverage,n,changed,reduction:1-after/before};
-      });
-      console.log(key,report);
+        return {seconds:v.duration,frames:series.length,coverage:data.coverage,smiles,inverted,bridged,n,changed,reduction:1-after/before};
+      },oblique);
+      console.log(key,oblique?'oblique':'frontal',report);
       assert.ok(report.n>0&&report.reduction>0);
+      assert.equal(report.inverted,0);
     }
     assert.deepEqual(errors,[]);
   }finally{await browser.close()}

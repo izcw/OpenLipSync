@@ -1,10 +1,9 @@
-import {stage,topology,enamelExposure,captureShare} from './render.js?v=1214.24';
-import {startStream} from './stream.js?v=1214.24';
+import {closedContour,stage,topology,enamelExposure,captureShare} from './render.js?v=1214.58';
+import {startStream} from './stream.js?v=1214.30';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
 let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
 const scene=stage($('mesh'),$('result'),()=>{dirty=true;});
-const baselines=new Map();
 const action=$('action');
 let actionTrack,profileId;
 let liveClock=null,actionPTS=null,paint=0,inputCount=0,intervalStart=0,lastStats=0;
@@ -20,7 +19,7 @@ function resetMetrics(start=false){
   $('renderRate').textContent=$('sampleRate').textContent='—';
   delete $('rates').dataset.renderFps;delete $('rates').dataset.inputFps;
 }
-const actionFrame=document.createElement('canvas'),actionPixels=actionFrame.getContext('2d',{alpha:false});
+const actionFrame=document.createElement('canvas'),actionPixels=actionFrame.getContext('2d');
 let referencePTS=null;
 let referenceIdle=true;
 ref.addEventListener('play',()=>{referenceIdle=false;dirty=true;});
@@ -32,15 +31,23 @@ if(ref.requestVideoFrameCallback){
   };
   ref.requestVideoFrameCallback(presented);
 }
+function cacheActorFrame(stamp){
+  if(action.readyState<2)return;
+  const panel=$('result').parentElement;
+  const scale=closeup?1:Math.min(1,Math.max(1280/Math.max(action.videoWidth,action.videoHeight),
+    devicePixelRatio*Math.min(panel.clientWidth/action.videoWidth,panel.clientHeight/action.videoHeight)));
+  const w=Math.round(action.videoWidth*scale),h=Math.round(action.videoHeight*scale);
+  if(actionFrame.width!==w||actionFrame.height!==h){
+    actionFrame.width=w;actionFrame.height=h;
+  }
+  actionPixels.globalCompositeOperation='copy';
+  actionPixels.drawImage(action,0,0,w,h);
+  actionFrame.revision=(actionFrame.revision||0)+1;
+  actionPTS=stamp;dirty=true;
+}
 if(action.requestVideoFrameCallback){
   const presented=(_,meta)=>{
-    if(action.readyState>=2){
-      if(actionFrame.width!==action.videoWidth||actionFrame.height!==action.videoHeight){
-        actionFrame.width=action.videoWidth;actionFrame.height=action.videoHeight;
-      }
-      actionPixels.drawImage(action,0,0);
-      actionPTS=meta.mediaTime;dirty=true;
-    }
+    cacheActorFrame(meta.mediaTime);
     action.requestVideoFrameCallback(presented);
   };
   action.requestVideoFrameCallback(presented);
@@ -52,11 +59,17 @@ async function json(url,options){
   if(!res.ok){let data;try{data=await res.json();}catch{} throw Error(typeof data?.detail==='string'?data.detail:'请求失败（'+res.status+'）');}
   return res.json();
 }
-async function operation(status,fn){
-  if(busy)return;busy=true;stopDemo();media.pause();resetMetrics();message(status);
+function actorMessage(s,error=false){
+  $('actorFeedback').hidden=false;
+  $('actorStatus').textContent=s;
+  $('actorStatus').classList.toggle('error',error);
+}
+const actorOperation=(status,fn)=>operation(status,fn,actorMessage);
+async function operation(status,fn,report=message){
+  if(busy)return;busy=true;stopDemo();media.pause();resetMetrics();report(status);
   document.querySelectorAll('aside button,.library button,.library input,.library select,#play,#step,#prevStep').forEach(el=>el.disabled=true);
-  try{await fn();}catch(e){resetMetrics();message(e.message,true);}
-  finally{busy=false;document.querySelectorAll('aside button,.library button,.library input,.library select,#play,#step,#prevStep').forEach(el=>el.disabled=false);}
+  try{await fn();}catch(e){resetMetrics();report(e.message,true);}
+  finally{busy=false;document.querySelectorAll('aside button,.library button,.library input,.library select,#play,#step,#prevStep').forEach(el=>el.disabled=false);updateUpload();}
 }
 function lastFrame(times,t){
   let lo=0,hi=times.length;
@@ -66,30 +79,40 @@ function lastFrame(times,t){
 const people=new Map([['ayang',{name:'阿央',labels:'自然闭口 自然微张 AH-啊 EE-衣 OO-乌 OH-哦 F-唇齿 M-闭合 S-咝音露齿 L-舌尖上抬'.split(' ')}]]);
 const actions=new Map();
 const longClips={
-  zhStudio:['b755025252840bf4453ec281fcc3f22a','普通话 · 央视郑丽 · 主播说联播 · 01:30'],
-  zhFestival:['31e063ce61f04570df4655469cda04e3','普通话 · 央视郑丽 · 主播说联播 · 国庆 · 01:55'],
-  hkStudio:['9fb44add38366175eeed519ed9d52c8a','粤语 · 香港政府新闻网 · 女性发言合辑 · 01:02'],
+  zhStudio:['17750a77533b4c56108c0d8d98c1f11b','普通话 · 央视龙洋访谈与主持选段 · 01:07'],
+  hkStudio:['044b75a935e3b330720a0062f6005efa','粤语 · 莊芷晴访谈选段 · 00:12'],
   enStudio:['8abb53191f30c1fff53f0157bf59da76','美式英语 · VOA English in a Minute · 女主持合辑 · 01:16'],
-  longStar:['ad7d1f22af0cd7bc33568c9b46aacf9b','星云 · 金融理财专家 · 两轮问答 · 无声 01:12'],
-  broadcastHK:['4208228b60636b0d12cee4afc6151b36','香港政府新闻网 · 粤语发言 · 00:37'],
-  broadcastHai:['302cfe1a8d7c3f7687f64f4f89d211f1','新闻联播 · 海霞 · 含听播停顿 · 无声 01:03'],
-  broadcastPan:['0d565b31635a17dafdf40971228a38f7','新闻联播 · 潘涛 · 含听播停顿 · 无声 01:03'],
-  longEn:['7949843b4316e57cf90c1eeac91502ca','美式英语 · VOA 主持人六段合辑 · 00:51'],
-  longZh:['06ce0f1b6bd0a6d6fbf3187f12573f75','普通话 · 同一讲者五段合辑 · 00:56'],
-  longYue:['90597a5b2fcb8f2ab1c59a01dc97dde4','粤语 · 连续发言 · 01:56']
 };
+// Earlier versions also saved built-in clips as uploads.
+const retiredClips=new Set([
+  'b755025252840bf4453ec281fcc3f22a','9fb44add38366175eeed519ed9d52c8a',
+  '31e063ce61f04570df4655469cda04e3',
+  'ad7d1f22af0cd7bc33568c9b46aacf9b',
+  '4208228b60636b0d12cee4afc6151b36',
+  '302cfe1a8d7c3f7687f64f4f89d211f1',
+  '0d565b31635a17dafdf40971228a38f7',
+  '7949843b4316e57cf90c1eeac91502ca',
+  '06ce0f1b6bd0a6d6fbf3187f12573f75',
+  '90597a5b2fcb8f2ab1c59a01dc97dde4',
+  '383963d2633354d455185eef5a4d277e'
+]);
 for(const [key,[id,label]] of Object.entries(longClips)){
   const button=$(key);
   button.title=label;
   button.onclick=()=>operation('载入长视频…',()=>setReference(id,label));
-  fetch('/data/'+id+'/clip.mp4',{headers:{Range:'bytes=0-0'}}).then(response=>{
-    button.hidden=!response.ok;
-    return response.body?.cancel();
-  }).catch(()=>{button.hidden=true});
 }
-for(const [key,map] of [['rigPeople',people],['rigActions',actions]]){
+const maxActions=3;
+const officialIds=new Set(Object.values(longClips).map(([id])=>id));
+const initialActions=new Map([['demo',{name:'阿央'}],['xingyun',{name:'星云'}]]);
+const actionKey='rigPersonalActions';
+const migrating=localStorage.getItem(actionKey)===null;
+for(const [key,map] of [['rigPeople',people],[migrating?'rigActions':actionKey,actions]]){
   try{
     for(const [id,entry] of JSON.parse(localStorage.getItem(key)||'[]')){
+      if(map===actions){
+        if(actions.size>=maxActions||officialIds.has(id)||retiredClips.has(id))continue;
+        if(initialActions.has(id)){actions.set(id,initialActions.get(id));continue;}
+      }
       if(/^[0-9a-f]{32}$/.test(id)&&typeof entry.name==='string')map.set(id,entry);
     }
   }catch{}
@@ -97,33 +120,89 @@ for(const [key,map] of [['rigPeople',people],['rigActions',actions]]){
 function remember(key,map){
   try{localStorage.setItem(key,JSON.stringify([...map]))}catch{}
 }
-function refreshActions(){
-  const list=$('referenceList');
-  const presets={demo:'demo',star:'xingyun',presenter:$('presenter').dataset.source,...Object.fromEntries(Object.entries(longClips).map(([key,[id]])=>[key,id]))};
-  const uploaded=!!referenceId&&!Object.values(presets).includes(referenceId);
-  for(const [button,id] of Object.entries(presets))$(button).setAttribute('aria-pressed',String(!!id&&id===referenceId));
-  if($('otherClips').querySelector('[aria-pressed=true]'))$('otherClips').open=true;
-  $('upload').parentElement.classList.toggle('current',uploaded);
-  list.classList.toggle('current',uploaded);
-  list.replaceChildren(new Option('已上传动作',''),...[...actions].filter(([id])=>!Object.values(presets).includes(id)).map(([id,a])=>new Option(a.name,id)));
-  list.hidden=list.options.length<2;list.value=uploaded?referenceId:'';
+if(migrating){
+  for(const [id,entry] of initialActions)if(actions.size<maxActions)actions.set(id,entry);
+  remember(actionKey,actions);
 }
-$('referenceList').onchange=e=>{
-  const id=e.target.value;
-  if(!id)return refreshActions();
-  operation('切换动作…',()=>setReference(id,actions.get(id).name).finally(refreshActions));
+function updateUpload(){
+  const full=actions.size>=maxActions;
+  $('upload').disabled=busy||full;
+  $('uploadText').textContent=full?'已满 3 个，删除后可上传':'上传动作';
+  $('actionCount').textContent=actions.size+' / '+maxActions;
+}
+function refreshActions(){
+  for(const [key,[id]] of Object.entries(longClips))$(key).setAttribute('aria-pressed',String(id===referenceId));
+  const list=$('personalActions');
+  list.replaceChildren();
+  for(const [id,{name}] of actions){
+    const card=document.createElement('div'),pick=document.createElement('button'),remove=document.createElement('button');
+    pick.id=id==='xingyun'?'star':id==='demo'?'demo':'clip-'+id;
+    pick.textContent=pick.title=name;
+    pick.setAttribute('aria-pressed',String(id===referenceId));
+    pick.onclick=()=>operation('切换动作…',()=>setReference(id,name));
+    remove.className='remove-clip';
+    remove.textContent='×';
+    remove.title='删除个人动作 '+name;
+    remove.setAttribute('aria-label',remove.title);
+    remove.onclick=async()=>{
+      if(busy||!confirm('从本浏览器的个人动作中删除「'+name+'」？'))return;
+      if(referenceId===id){
+        await operation('切换到普通话示例…',()=>setReference(...longClips.zhStudio));
+        if(referenceId===id)return;
+      }
+      actions.delete(id);
+      remember(actionKey,actions);
+      refreshActions();
+    };
+    card.append(pick,remove);list.append(card);
+  }
+  updateUpload();
+}
+refreshActions();
+// Only this demo limits the visible roster. Keep older profiles in the library.
+const maxPeople=3;
+let slots;
+try{slots=JSON.parse(localStorage.getItem('rigSlots'))}catch{}
+const currentPerson=localStorage.getItem('rigProfile');
+slots=[...new Set(['ayang',...(Array.isArray(slots)?slots:[currentPerson,...Array.from(people.keys()).reverse()])])]
+  .filter(id=>people.has(id)).slice(0,maxPeople);
+let addingPerson=false;
+function showPeople(){
+  const list=$('personList');
+  list.replaceChildren();
+  for(let i=0;i<maxPeople;i++){
+    const id=slots[i],card=document.createElement('button');
+    if(!id){
+      card.className='add-person';
+      card.textContent='添加人物';card.title=$('replacePerson').title;
+      card.onclick=()=>{addingPerson=true;$('photos').click()};
+    }else{
+      const image=new Image(),name=document.createElement('span');
+      if(id==='ayang')card.id='ayang';
+      image.src='/data/'+id+'/sample-0.jpg';image.alt='';
+      card.dataset.person=id;
+      card.setAttribute('aria-pressed',String(id===profileId));
+      name.textContent=card.title=people.get(id).name;
+      card.append(image,name);
+      card.onclick=()=>actorOperation('切换人物…',async()=>{
+        await character(id);actorMessage('人物已就绪');
+      });
+    }
+    list.append(card);
+  }
+}
+$('replacePerson').onclick=()=>{
+  addingPerson=false;
+  if(profileId==='ayang'&&slots.length===maxPeople){
+    actorMessage('已满三人，请先选中要替换的自定义人物。',true);return;
+  }
+  $('photos').click();
 };
-$('personList').onchange=e=>{
-  const id=e.target.value;
-  operation('切换人物…',async()=>{
-    try{await character(id);message('人物已就绪')}finally{$('personList').value=profileId}
-  });
-};
+$('photos').oncancel=()=>{addingPerson=false};
 $('openAssets').onclick=()=>$('assets').showModal();
 $('closeAssets').onclick=()=>$('assets').close();
 function showAssets(person){
-  $('personList').replaceChildren(...[...people].map(([id,p])=>new Option(p.name,id)));
-  $('personList').value=profileId;
+  showPeople();
   $('assetTitle').textContent=person.name+' · 口型素材';
   $('assetCards').replaceChildren(...profile.map((sample,i)=>{
     const card=document.createElement('div'),view=document.createElement('button'),image=new Image();
@@ -134,8 +213,11 @@ function showAssets(person){
     label.className='upload';label.textContent='更换照片';input.type='file';input.accept='image/*';
     input.onchange=()=>{
       const file=input.files[0];input.value='';if(!file)return;
+      if(profileId==='ayang'&&slots.length===maxPeople){
+        $('assets').close();actorMessage('阿央的修改需另存为新人物，当前三个位置已满。',true);return;
+      }
       $('assets').close();
-      operation('正在重新拟合口型…',async()=>{
+      actorOperation('正在重新拟合口型…',async()=>{
         const files=await Promise.all(profile.map(async(p,j)=>{
           if(i===j)return file;
           const r=await fetch(p.image.src);if(!r.ok)throw Error('无法读取原照片');
@@ -143,14 +225,21 @@ function showAssets(person){
         }));
         const id=await upload('/api/profile',files,'files');
         const labels=profile.map((p,j)=>j===i?file.name:person.labels?.[j]||p.file);
-        await character(id,{name:person.name.replace(/ · 修订\d+$/,'')+' · 修订'+people.size,labels});
-        message('口型照片已更新');$('assets').showModal();
+        await character(id,{name:profileId==='ayang'?'阿央 · 自定义':person.name,labels,videoId:person.videoId});
+        actorMessage('口型照片已更新');$('assets').showModal();
       });
     };
     label.append(input);card.append(view,label);return card;
   }));
 }
-async function character(id,details){
+async function character(id,details,add=false){
+  const next=slots.slice();
+  if(!next.includes(id)){
+    const index=add||profileId==='ayang'?-1:next.indexOf(profileId);
+    if(index>0)next[index]=id;
+    else if(next.length<maxPeople)next.push(id);
+    else throw Error('请先选择要替换的自定义人物。');
+  }
   const data=await json('/data/'+id+'/profile.json');
   const loaded=await Promise.all(data.map(async s=>{
     const image=new Image();image.src='/data/'+id+'/'+s.file;await image.decode();return {...s,image};
@@ -161,32 +250,81 @@ async function character(id,details){
     if(loaded[0].nasalSurface)loaded[0].nasalSurface.profile={
       step:2/29,baseBehindLip:1/29,relief:[0,3,6,7,7,6,4,3,1,0,0].map(px=>px/29)
     };
-    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.24',import.meta.url);
+    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.30',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
+  const videoId=id==='ayang'?'action':(details||people.get(id))?.videoId;
+  const motion=videoId?await json('/data/'+videoId+'/track.json'):null;
+  action.pause();actionPTS=null;actionTrack=motion;
+  if(motion){
+    action.src='/data/'+videoId+'/'+(motion.actorFile||'clip.mp4');
+    action.loop=true;action.muted=true;
+  }else action.removeAttribute('src');
+  action.load();
+  slots=next;
+  localStorage.setItem('rigSlots',JSON.stringify(slots));
   profile=loaded;profileId=id;localStorage.setItem('rigProfile',id);dirty=true;
-  if(!people.has(id))people.set(id,details||{name:'人物 '+people.size});
+  if(details||!people.has(id))people.set(id,details||{name:'人物 '+people.size});
   remember('rigPeople',people);
   showAssets(people.get(id));
-  $('ayang').hidden=id==='ayang';
+
   $('samples').textContent=loaded.length+' 张';
-  $('personLabel').textContent=id==='ayang'?'阿央 · 抬手讲解原动作':people.get(id).name+' · 固定头姿';
+  $('personLabel').textContent=id==='ayang'?'阿央 · 抬手讲解原动作':people.get(id).name+(motion?' · 视频头姿':' · 固定头姿');
 }
 async function setReference(id,label){
   stopDemo();
   if(liveClock){liveClock.pause();liveClock=null;}
   const data=await json('/data/'+id+'/track.json');audio.pause();ref.pause();
+  // The local recognizer supplies Mandarin tongue cues only.
+  if(id===longClips.hkStudio[0]&&data.tongueSource==='asr'){
+    for(const f of data.frames)if(f)delete f.tongue;
+    data.tongueSource='visual';
+  }
   stabilizeCapture(data);
+  bridgeOcclusions(data);
   reference=track=data;referenceId=id;speech=false;media=ref;
-  $('transcript').value=data.transcript||'';
   referenceIdle=true;referencePTS=null;ref.src='/data/'+id+'/clip.mp4';ref.load();dirty=true;previous=-1;
   $('sourceLabel').textContent=label;$('back').hidden=true;
   localStorage.setItem('rigReference',JSON.stringify([id,label]));
-  if(/^[0-9a-f]{32}$/.test(id)){actions.set(id,{name:label});remember('rigActions',actions)}
+  if(!officialIds.has(id)&&!actions.has(id)){actions.set(id,{name:label});remember(actionKey,actions)}
   refreshActions();
-  const cues={visual:'原声播放 · 舌位按嘴型估算',asr:'按原声识别的普通话驱动舌位',transcript:'按校对台词驱动舌位',
-    unavailable:'原声识别未完成，可填写台词对齐舌位','no-speech':'未识别到语音'};
-  syncMode();message('视频轨迹已就绪 · '+(cues[data.tongueSource]||'无原声，舌位仅按口形估算'));
+  const cues={visual:'原声播放 · 舌位按嘴型估算',asr:'按原声识别的普通话驱动舌位',transcript:'使用已保存的舌位轨迹',
+    unavailable:'原声识别未完成，舌位按口型估算','no-speech':'未识别到语音'};
+  message('视频轨迹已就绪 · '+(cues[data.tongueSource]||'无原声，舌位仅按口形估算'));
+}
+// Presentation only. A wipe or cut can hide the face for several frames.
+// Relax each side independently instead of carrying one speaker into another.
+export function bridgeOcclusions({frames,times,neutral}){
+  const closed=closedContour(neutral);
+  const ease=x=>x*x*(3-2*x);
+  const unit=a=>{const n=Math.hypot(...a);return a.map(x=>x/n)};
+  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  for(let start=0;start<frames.length;){
+    if(frames[start]){start++;continue;}
+    let end=start;
+    while(end<frames.length&&!frames[end])end++;
+    const left=frames[start-1],right=frames[end];
+    const identity=[1,0,0,0,1,0,0,0,1];
+    for(let i=start;i<end;i++){
+      const before=left?times[i]-times[start-1]:Infinity;
+      const after=right?times[end]-times[i]:Infinity;
+      const anchor=before<=after?left:right;
+      const fade=ease(Math.min(1,Math.min(before,after)/120));
+      const rest={p:closed,r:identity,origin:[.5,.5],scale:1};
+      const mix=anchor?interpolate(anchor,{...anchor,p:closed,
+        expression:anchor.expression?.map(()=>0),tissue:anchor.tissue?.map(row=>row.map(()=>0)),
+        tongue:[.08,.12,.13,.10]},fade):rest;
+      // Re-orthogonalise the view so the head cannot shrink during a turn.
+      const t=left&&right?ease(before/(before+after)):fade;
+      const a=left&&right?left.r:anchor?.r||identity,b=left&&right?right.r:identity;
+      const m=a.map((v,k)=>v+(b[k]-v)*t);
+      const x=unit(m.slice(0,3)),z=unit(cross(x,m.slice(3,6)));
+      const rotation=[...x,...cross(z,x),...z];
+      frames[i]={...mix,r:rotation.every(Number.isFinite)?rotation:identity,
+        stableShare:undefined,occluded:true,atRest:fade===1};
+    }
+    start=end;
+  }
 }
 export function stabilizeCapture(data){
   // Only bridge a single missed detection with closely spaced neighbours.
@@ -219,55 +357,66 @@ export function stabilizeCapture(data){
     f.stableShare={...s,upper:s.upper+Math.max(-.065,Math.min(.065,.55*(nearest-s.upper)))};
   });
 }
-function syncMode(){
-  for(const [key,v] of baselines)v.controls=key==='xingyun'||referenceId!=='demo'||speech;
-  const status=$('benchNote');if(status)status.textContent=referenceId==='demo'&&!speech?
-    '五种驱动使用示例台词，跟随主时间轴。星云为独立采样，可单独播放。':
-    '以下为已有样片，当前输入不同，可单独播放作外观参考。';
-}
 async function upload(url,list,field){
   const form=new FormData();for(const file of list)form.append(field,file);
-  return (await json(url,{method:'POST',body:form})).id;
+  const actor=url==='/api/profile',bar=$(actor?'actorProgress':'refProgress');
+  const report=actor?actorMessage:message;
+  bar.hidden=false;bar.value=0;
+  const processing=()=>{
+    bar.removeAttribute('value');
+    report(actor?'上传完成，正在识别人脸并拟合口型…':'上传完成，正在提取动作轨迹…');
+  };
+  try{
+    return await new Promise((resolve,reject)=>{
+      const xhr=new XMLHttpRequest();
+      xhr.open('POST',url);xhr.responseType='json';
+      xhr.upload.onprogress=e=>{
+        if(!e.lengthComputable)return;
+        bar.value=Math.floor(e.loaded/e.total*100);
+        report('正在上传'+(actor?'人物':'动作')+' · '+bar.value+'%');
+      };
+      xhr.upload.onload=processing;
+      xhr.onerror=xhr.onabort=()=>reject(Error('上传中断，请重试。'));
+      xhr.onload=()=>{
+        if(xhr.status===200&&xhr.response?.id)resolve(xhr.response.id);
+        else reject(Error(xhr.response?.detail||'上传失败（'+xhr.status+'）'));
+      };
+      xhr.send(form);
+    });
+  }finally{bar.hidden=true;}
+
 }
 $('upload').onchange=e=>{
+  if(actions.size>=maxActions){e.target.value='';return;}
   const f=e.target.files[0];e.target.value='';if(f)operation('正在逐帧提取头姿和唇缘…',async()=>{
     await setReference(await upload('/api/reference',[f],'file'),f.name);});
 };
 $('photos').onchange=e=>{
-  const files=Array.from(e.target.files).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
-  e.target.value='';if(files.length)operation('正在拟合形象并建立口腔样本库…',async()=>{
-    const name=files[0].name.replace(/\.[^.]+$/,'').replace(/[-_ ]?0?1[-_ ]?.*$/,'')||'自定义人物';
-    await character(await upload('/api/profile',files,'files'),{name:name+' · '+people.size,labels:files.map(f=>f.name)});message('角色校准完成');});
-};
-$('demo').onclick=()=>operation('载入示例…',()=>setReference('demo','阿央 · 有声参考样片'));
-json('/api/presenter-reference').then(sample=>{
-  if(!sample.reference)return;
-  $('presenter').hidden=false;$('presenter').dataset.source=sample.reference;refreshActions();
-  $('presenter').onclick=()=>operation('载入主持人说话样本…',()=>setReference(sample.reference,'董卿 · 央视访谈近景'));
-}).catch(e=>message(e.message,true));
-$('alignTongue').onclick=()=>operation('正在对齐原声与所选语言的舌位…',async()=>{
-  const text=$('transcript').value.trim();
-  if(!text)throw Error('请填写与参考视频一致的原声台词。');
-  const {poses,stepMs}=await json('/api/reference-tongue',{method:'POST',
-    headers:{'Content-Type':'application/json'},body:JSON.stringify({text,reference:referenceId,language})});
-  for(const [i,f] of reference.frames.entries()){
-    if(f)f.tongue=poses[Math.min(poses.length-1,Math.max(0,Math.round(reference.times[i]/stepMs)))];
+  const add=addingPerson;addingPerson=false;
+  if((add||profileId==='ayang')&&slots.length>=maxPeople){
+    e.target.value='';actorMessage('请先选择要替换的自定义人物。',true);return;
   }
-  if(liveClock){liveClock.pause();liveClock=null;}
-  media=ref;track=reference;speech=false;$('back').hidden=true;ref.currentTime=0;
-  $('sourceLabel').textContent='参考视频 · 原声驱动舌位';syncMode();dirty=true;
-  message('原声舌位已对齐，播放可检查发音');
-});
-$('star').onclick=()=>operation('载入星云实测轨迹…',()=>setReference('xingyun','星云 Test3 · 无声采样'));
-$('ayang').onclick=()=>operation('载入形象…',async()=>{await character('ayang');message('阿央素材已就绪');});
+  const files=Array.from(e.target.files).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+  e.target.value='';if(files.length)actorOperation('正在拟合形象并建立口腔样本库…',async()=>{
+    const name=files[0].name.replace(/\.[^.]+$/,'').replace(/[-_ ]?0?1[-_ ]?.*$/,'')||'人物 '+(add||profileId==='ayang'?slots.length+1:slots.indexOf(profileId)+1);
+    const video=files.some(f=>f.type.startsWith('video/')||/\.(webm|mp4|mov|m4v|avi|mkv|wmv)$/i.test(f.name));
+    if(video&&files.length!==1)throw Error('请单独选择一个人物视频。');
+    if(video)actorMessage('正在提取视频头姿和口型素材…');
+    const id=await upload('/api/profile',files,'files');
+    await character(id,video?{name,videoId:id}:{name,labels:files.map(f=>f.name)},add);
+    actorMessage('角色校准完成');});
+};
+function speechReference(){
+  return longClips[{'zh-CN':'zhStudio','yue-HK':'hkStudio','en-US':'enStudio'}[language]][0];
+}
 $('speak').onclick=()=>operation('正在合成语音并预测唇形…',async()=>{
   const text=$('text').value.trim();if(!text)throw Error('请输入试读内容。');
   resetMetrics(true);
-  const {id}=await json('/api/speech',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,reference:referenceId,language})});
+  const {id}=await json('/api/speech',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,reference:speechReference(),language})});
   const newTrack=await json('/data/'+id+'/track.json');
   ref.pause();audio.src='/data/'+id+'/speech.mp3';media=audio;track=newTrack;speech=true;dirty=true;
   $('sourceLabel').textContent='参考视频已暂停 · 当前由合成音频驱动';$('back').hidden=false;
-  syncMode();message('语音已就绪');await audio.play();
+  message('语音已就绪');await audio.play();
 });
 $('back').onclick=()=>operation('恢复视频轨迹…',async()=>setReference(referenceId,JSON.parse(localStorage.getItem('rigReference'))[1]));
 $('live').onclick=async()=>{
@@ -276,7 +425,7 @@ $('live').onclick=async()=>{
   stopDemo();media.pause();resetMetrics(true);busy=true;message('正在连接实时语音…');
   let active;
   try{
-    active=await startStream(text,referenceId,neutral=>{
+    active=await startStream(text,speechReference(),neutral=>{
       if(media!==active.clock)return;
       track={neutral,frames:[],times:[],coverage:1};
     },(sample,frames,stepMs)=>{
@@ -288,7 +437,7 @@ $('live').onclick=async()=>{
     },language);
     liveClock=media=active.clock;speech=true;
     track={neutral:reference.neutral,frames:[],times:[],coverage:1};previous=-1;
-    $('sourceLabel').textContent='MiniMax · 边合成边播放';$('back').hidden=false;syncMode();
+    $('sourceLabel').textContent='MiniMax · 边合成边播放';$('back').hidden=false;
     busy=false;
     const result=await active.read();
     if(media===active.clock){
@@ -299,19 +448,18 @@ $('live').onclick=async()=>{
   }catch(e){if(e.name!=='AbortError'&&(!active||media===active.clock)){resetMetrics();message(e.message,true);}}
   finally{busy=false;}
 };
-$('reset').onclick=()=>scene.reset();
-const followMode=$('follow');
+const followMode=$('follow').elements.namedItem('pose');
 try{
   const mode=localStorage.getItem('rigHeadPose');
   if(['none','reference','actor'].includes(mode))followMode.value=mode;
 }catch{}
-followMode.onchange=()=>{
+$('follow').onchange=()=>{
   try{localStorage.setItem('rigHeadPose',followMode.value)}catch{}
   dirty=true;
 };
 const examples=new Map(), phoneGroups=new Map();
 const voice=$('demoVoice');
-import {prepareDemo,articulate} from './demo.js?v=1214.24';
+import {prepareDemo,articulate} from './demo.js?v=1214.30';
 const slow=$('slowDemo');
 slow.onchange=()=>{
   voice.playbackRate=slow.checked?.65:1;
@@ -324,7 +472,7 @@ function setPhase(percent){$('phase').value=Math.min(100,Math.max(0,percent));}
 function stopDemo(){
   requestNumber++;voice.pause();releaseStart=null;selected='';dirty=true;
   $('syllable').hidden=true;$('articulationHint').textContent='';setPhase(0);
-  $('followVideo').setAttribute('aria-pressed','true');
+
   for(const b of $('phoneCards').children)b.setAttribute('aria-pressed','false');
 }
 function renderCards(){
@@ -370,7 +518,7 @@ for(const b of document.querySelectorAll('[data-lang]')){
 function activeExample(){return examples.get(language+'/'+selected);}
 async function playExample(key){
   stopDemo();media.pause();selected=key;const ticket=requestNumber,id=language+'/'+key;
-  $('followVideo').setAttribute('aria-pressed','false');renderCards();
+  renderCards();
   try{
     if(!examples.has(id))examples.set(id,await prepareDemo(language,key,await json('/api/articulation/'+encodeURIComponent(key)+'?language='+language)));
     if(ticket!==requestNumber)return;
@@ -407,32 +555,40 @@ function inspectedGesture(now){
 
 voice.onended=()=>{if(!voice.ended||!selected)return;setPhase(100);releaseStart=performance.now();dirty=true;};
 $('phase').oninput=()=>{voice.pause();releaseStart=null;dirty=true;};
-$('followVideo').onclick=stopDemo;
+
 function syncViewCards(){
   const anatomy=$('cutaway').checked;
-  $('sectioned').closest('label').hidden=!anatomy;
   $('sectioned').disabled=!anatomy;
-  $('tissues').disabled=!anatomy;
-  $('tissues').closest('label').title=(anatomy?'':'打开口腔解剖后可查看。')+'红色为颊肌，浅黄色为面神经颊支的示意走向。';
   dirty=true;
 }
-const viewIds=['trace','cutaway','wire','skin','sectioned','tongueGrid','tissues'];
-const viewKey='mouthRig.view.v1';
+const modelIds=['cutaway','wire','skin','sectioned','tongueGrid'];
+const viewIds=['trace',...modelIds];
+const viewKey='mouthRig.view.v2';
 let savedView;
-try{savedView=JSON.parse(localStorage.getItem(viewKey));}catch{}
+try{
+  savedView=JSON.parse(localStorage.getItem(viewKey));
+  if(!savedView)savedView={trace:JSON.parse(localStorage.getItem('mouthRig.view.v1'))?.trace};
+}catch{}
 for(const id of viewIds){
   if(typeof savedView?.[id]==='boolean')$(id).checked=savedView[id];
-  $(id).onchange=()=>{
-    syncViewCards();
-    try{localStorage.setItem(viewKey,JSON.stringify(Object.fromEntries(viewIds.map(k=>[k,$(k).checked]))));}catch{}
-  };
+  $(id).onchange=saveView;
 }
+function saveView(){
+  syncViewCards();
+  try{localStorage.setItem(viewKey,JSON.stringify(Object.fromEntries(viewIds.map(k=>[k,$(k).checked]))));}catch{}
+}
+$('reset').onclick=()=>{
+  for(const id of modelIds)$(id).checked=$(id).defaultChecked;
+  saveView();
+  scene.reset();
+};
 syncViewCards();
 
 const zoomPanels=[ref.parentElement,$('result').parentElement];
 let closeup=false;
 $('closeup').onclick=()=>{
   closeup=!closeup;
+  if(actionPTS!==null&&!action.seeking)cacheActorFrame(actionPTS);
   $('closeup').setAttribute('aria-pressed',String(closeup));
   for(const panel of zoomPanels)panel.classList.toggle('closeup',closeup);
   dirty=true;
@@ -452,15 +608,20 @@ function focusMouth(panel,pose,w,h){
   const scale=Math.max(1,Math.min(12,boxW*.46/Math.max(1,span)));
   panel.style.setProperty('--crop',`scale(${scale}) translate(${-dx}px,${-dy}px)`);
 }
-action.onseeked=action.onloadeddata=()=>dirty=true;
+action.onerror=()=>{if(action.hasAttribute('src'))actorMessage('浏览器无法播放人物视频，请检查视频编码。',true);};
+action.onloadeddata=()=>dirty=true;
+action.onseeked=()=>{
+  if(action.paused&&action.requestVideoFrameCallback)cacheActorFrame(action.currentTime);
+  dirty=true;
+};
 function trace(f){
   const c=$('traceCanvas');
   c.width=Math.round(c.clientWidth*devicePixelRatio);c.height=Math.round(c.clientHeight*devicePixelRatio);
   const ctx=c.getContext('2d');
-  if(!$('trace').checked||!f||!ref.videoWidth||speech)return;
+  if(!$('trace').checked||!f||f.occluded||!ref.videoWidth||speech)return;
   const s=Math.min(c.width/ref.videoWidth,c.height/ref.videoHeight);
   const w=s*ref.videoWidth,h=s*ref.videoHeight;
-  ctx.strokeStyle='#2cffe0';ctx.lineWidth=1.2*devicePixelRatio;
+  ctx.strokeStyle='#01c2c3';ctx.lineWidth=1.2*devicePixelRatio;
   for(const offset of [0,20]){
     ctx.beginPath();
     for(let i=0;i<20;i++){
@@ -474,6 +635,12 @@ function trace(f){
 }
 $('full').onclick=async()=>{try{document.fullscreenElement?await document.exitFullscreen():await document.documentElement.requestFullscreen();}catch(e){message(e.message,true);}};
 document.onfullscreenchange=()=>{$('full').textContent=document.fullscreenElement?'退出全屏':'全屏';dirty=true;};
+document.addEventListener('keydown',e=>{
+  if(e.code!=='Space'||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+  if(e.target.isContentEditable||e.target.closest('textarea,select,input:not([type=range]),dialog,[role=textbox]'))return;
+  e.preventDefault();
+  if(!e.repeat)$('play').click();
+});
 $('play').onclick=()=>{if(!track)return;if(media.paused){stopDemo();resetMetrics(true);media.play().catch(e=>{resetMetrics();message(e.message,true);});}else media.pause();};
 function stepFrame(direction){
   if(!track?.times.length||liveClock===media)return;
@@ -484,24 +651,8 @@ function stepFrame(direction){
   dirty=true;
 }
 $('prevStep').onclick=()=>stepFrame(-1);$('step').onclick=()=>stepFrame(1);
-$('time').oninput=e=>{if(track&&Number.isFinite(media.duration)){if(media===ref)referenceIdle=false;media.currentTime=Number(e.target.value)*media.duration;dirty=true;}};
-function compare(){
-  $('comparison').hidden=!$('comparison').hidden;
-  $('compare').setAttribute('aria-expanded',String(!$('comparison').hidden));
-  $('compare').textContent=$('comparison').hidden?'显示对照':'收起对照';
-  if(!$('comparison').hidden&&!baselines.size){
-    const note=document.createElement('p');note.id='benchNote';$('comparison').append(note);
-    for(const [key,name] of Object.entries(names)){
-      const box=document.createElement('figure'),frame=document.createElement('div'),v=document.createElement('video'),label=document.createElement('figcaption');
-      label.textContent=name;v.src='/baseline/'+key;v.preload='metadata';v.muted=true;v.playsInline=true;
-      frame.append(v);box.append(frame,label);$('comparison').append(box);baselines.set(key,v);
-      if(key==='xingyun'){label.textContent+=' · 独立采样';}
-    }
-  }
-  if($('comparison').hidden)for(const v of baselines.values())v.pause();
-  syncMode();
-}
-$('compare').onclick=compare;
+$('time').oninput=e=>{if(track&&Number.isFinite(media.duration)){if(selected)stopDemo();if(media===ref)referenceIdle=false;media.currentTime=Number(e.target.value)*media.duration;dirty=true;}};
+
 new ResizeObserver(()=>dirty=true).observe($('mesh'));
 function interpolate(a,b,weight){
   if(!a||!b||weight<=0)return a;
@@ -525,22 +676,38 @@ function update(now=0){
   $('prevStep').disabled=busy||live||i===0;
   $('step').disabled=busy||live||i===track.times.length-1;
   let target=null;
-  if(actionTrack&&profileId==='ayang'&&action.readyState>=2){
-    const when=presentedTime%action.duration;
-    if(media.paused){
-      const times=actionTrack.times,index=lastFrame(times,when*1000+.5);
-      // Seeking to an exact frame boundary can decode the preceding frame.
-      const seek=(times[index]+(times[index+1]??action.duration*1000))/2000;
-      if(!action.seeking&&lastFrame(times,(actionPTS??action.currentTime)*1000+.5)!==index&&
-        Math.abs(action.currentTime-seek)>.0001)action.currentTime=seek;
-    }else if(!action.seeking&&Math.abs(action.currentTime-when)>.12)action.currentTime=when;
-    if(media.paused||busy)action.pause();else if(action.paused)action.play().catch(()=>{});
+  if(actionTrack&&Number.isFinite(action.duration)&&action.duration>0){
+    if(action.readyState>=2&&!action.seeking){
+      const when=presentedTime%action.duration;
+      if(media.paused||busy){
+        action.pause();
+        const times=actionTrack.times,index=lastFrame(times,when*1000+.5);
+        const seek=(times[index]+(times[index+1]??action.duration*1000))/2000;
+        if(lastFrame(times,(actionPTS??action.currentTime)*1000+.5)!==index&&
+          Math.abs(action.currentTime-seek)>.0001)action.currentTime=seek;
+      }else{
+        // A native loop can straddle zero by a frame. Compare circular time
+        // against the playback clock, not the last decoded reference frame.
+        const duration=action.duration;
+        let drift=t%duration-action.currentTime;
+        drift-=Math.round(drift/duration)*duration;
+        if(Math.abs(drift)>.35)action.currentTime=t%duration;
+        const rate=Math.abs(drift)>.045&&Math.abs(drift)<=.35?1+drift*.35:1;
+        if(Math.abs(action.playbackRate-rate)>.01)action.playbackRate=rate;
+        if(action.paused)action.play().catch(()=>{});
+      }
+    }
+  }else action.pause();
+  // During seeks and loop buffering, keep the last complete RGBA frame
+  // and its matching pose instead of falling back to a JPEG sample.
+  if(actionTrack&&(actionPTS!==null||action.readyState>=2)){
     // Sample the landmarks and the portrait pixels from the same presented
     // frame, including seeks, pauses and wraparound at the end of the clip.
     const stamp=actionPTS??action.currentTime;
     const pose=actionTrack.frames[lastFrame(actionTrack.times,stamp*1000+.5)];
-    target={...pose,width:action.videoWidth,height:action.videoHeight,image:actionPTS===null?action:actionFrame};
-  }else action.pause();
+    const image=actionPTS===null?action:actionFrame;
+    target={...pose,width:image.videoWidth||image.width,height:image.videoHeight||image.height,image};
+  }
   const resting=Boolean(media.ended || (media.paused && (videoFrame?referenceIdle:live||t<.001)));
   if(i!==previous||dirty||!media.paused||releaseStart!==null||!voice.paused||resting!==lastResting){
     lastResting=resting;
@@ -554,8 +721,8 @@ function update(now=0){
       followMode.value==='reference'?referencePose?.r:null;
     const visibleOpening=scene.draw(f,track.neutral,profile,viewRotation,target,$('cutaway').checked,$('wire').checked,
       demo.tongue,$('skin').checked,$('sectioned').checked,demo.lips,
-      resting||silent,$('tissues').checked,$('tongueGrid').checked,videoFrame,language,
-      videoFrame&&!resting&&!ref.seeking?enamelExposure(ref,f):null);
+      resting||silent||Boolean(videoFrame&&f?.atRest),$('cutaway').checked,$('tongueGrid').checked,videoFrame,language,
+      videoFrame&&!f?.occluded&&!resting&&!ref.seeking?enamelExposure(ref,f):null);
     if(closeup){
       focusMouth(zoomPanels[0],referencePose,ref.videoWidth,ref.videoHeight);
       const actorPose=target||profile[0];
@@ -590,22 +757,16 @@ function update(now=0){
   $('clock').textContent=durationLabel(t*1000)+' / '+durationLabel(duration*1000);
   $('clock').dataset.seconds=t;$('time').value=duration?t/duration:0;
   $('play').textContent=media.paused?'播放':'暂停';
-  if(!speech&&referenceId==='demo'&&!$('comparison').hidden){
-    for(const [key,v] of baselines){
-      if(key==='xingyun'||v.readyState<1)continue;
-      if(Math.abs(v.currentTime-t)>(media.paused?.025:.14))v.currentTime=Math.min(t,v.duration);
-      if(media.paused)v.pause();else if(v.paused&&!v.ended)v.play().catch(()=>{});
-    }
-  }
 }
 update();
 switchLanguage($('zhTab'));
 operation('正在载入实验…',async()=>{
-  const actionReady=json('/data/action/track.json').then(data=>{
-    actionTrack=data;action.src='/data/action/clip.mp4';action.loop=true;
-  });
   const person=character(localStorage.getItem('rigProfile')||'ayang').catch(()=>character('ayang'));
-  await Promise.all([actionReady,person]);
-  try{const saved=JSON.parse(localStorage.getItem('rigReference'));await setReference(...saved);}
-  catch{await setReference('demo','阿央 · 有声参考样片');}
+  await person;
+  try{
+    const saved=JSON.parse(localStorage.getItem('rigReference'));
+    if(saved&&(actions.has(saved[0])||officialIds.has(saved[0])))return await setReference(...saved);
+  }catch{}
+  if(actions.has('demo'))await setReference('demo','阿央 · 有声参考样片');
+  else await setReference(...longClips.zhStudio);
 });

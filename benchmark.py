@@ -108,6 +108,6 @@ if runtime.is_file():
         opening=(f'首次可见开口 {voice["firstVisibleOpeningMs"]/1000:.3f} 秒，'
                  if 'firstVisibleOpeningMs' in voice else '')
         text+=[f'实时试读生成 {voice["duration"]:.3f} 秒语音、{voice["poseCount"]} 个唇形。首块排定播放 {voice["firstAudio"]/1000:.3f} 秒，{opening}缓冲中断 {voice["underruns"]} 次。']
-text+=['','牙弓、牙冠和牙龈由本实验参数化生成。舌体来自 BodyParts3D © DBCLS，经坐标转换、细分与运动绑定。模型及衍生渲染采用 [CC BY-SA 2.1 Japan](https://creativecommons.org/licenses/by-sa/2.1/jp/)，详见[素材出处](../../../experiments/mouth-rig-lab/web/dental/ATTRIBUTION.md)。']
+text+=['','牙弓、牙冠和牙龈由本实验参数化生成。舌体来自 BodyParts3D © DBCLS，经坐标转换、细分与运动绑定。模型及衍生渲染采用 [CC BY-SA 2.1 Japan](https://creativecommons.org/licenses/by-sa/2.1/jp/)，详见[素材出处](../../../experiments/OpenLipSync/web/dental/ATTRIBUTION.md)。']
 (out/'测量结果.md').write_text('\n'.join(text)+'\n',encoding='utf8')
 print(rows,audio_score)

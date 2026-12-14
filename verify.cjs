@@ -41,7 +41,7 @@ fs.mkdirSync(out,{recursive:true});
       await page.reload();
       await ready('已就绪');
     }
-    await page.locator('#wire').uncheck();await page.locator('#follow').selectOption('none');
+    await page.locator('#wire').uncheck();await page.locator('#follow input[value="none"]').check();
     const contact=await page.evaluate(async()=>{
       const {closedContour}=await import('./render.js');
       const track=await (await fetch('/data/demo/track.json')).json();
@@ -108,8 +108,8 @@ fs.mkdirSync(out,{recursive:true});
     assert.doesNotMatch(await page.locator('#phoneGroups').innerText(),/声母|韵母/);
     assert.equal(await page.locator('.view-card svg').count(),6);
     assert.deepEqual(await page.locator('.view-card input').evaluateAll(inputs=>inputs.map(i=>i.id)),
-      ['wire','skin','cutaway','sectioned','tongueGrid','tissues']);
-    assert.ok(!await page.locator('#sectioned').isVisible());
+      ['wire','skin','cutaway','sectioned','tongueGrid']);
+    assert.ok(await page.locator('#sectioned').isVisible() && await page.locator('#sectioned').isDisabled());
     assert.ok(await page.locator('#tongueGrid').isEnabled());
     assert.equal(await page.locator('#hear').count(),0);
     await page.waitForFunction(()=>document.querySelector('#demoVoice').currentTime>.01);
@@ -138,9 +138,9 @@ fs.mkdirSync(out,{recursive:true});
     });
     assert.ok(tracking.frames>10&&tracking.maxCorner>.001&&tracking.maxScoreChange>.001);
     console.log('参考视频表情',tracking);
-    if(await page.locator('#presenter').isVisible()){
-      await page.locator('#presenter').click();
-      await page.waitForFunction(()=>document.querySelector('#sourceLabel').textContent.includes('董卿'));
+    if(await page.locator('#zhStudio').isVisible()){
+      await page.locator('#zhStudio').click();
+      await page.waitForFunction(()=>document.querySelector('#sourceLabel').textContent.includes('郑丽'));
       await page.locator('#demo').click();
       await page.waitForFunction(()=>document.querySelector('#sourceLabel').textContent.includes('阿央'));
     }
@@ -339,8 +339,8 @@ fs.mkdirSync(out,{recursive:true});
       assert.ok(result.minMargin>.05);
       // Capture the real reference player, mesh and composited canvas at the
       // same presentation timestamps, with the mouth centred in each crop.
-      await page.locator('#followVideo').click();
-      await page.locator('#follow').selectOption('actor');await page.locator('#tongueGrid').uncheck();
+      await page.locator('#time').dispatchEvent('input');
+      await page.locator('#follow input[value="actor"]').check();await page.locator('#tongueGrid').uncheck();
       const sheet=await page.evaluate(async()=>{
         const get=id=>document.getElementById(id);
         const [source,action]=await Promise.all(['demo','action'].map(async id=>(await fetch('/data/'+id+'/track.json')).json()));
@@ -375,7 +375,7 @@ fs.mkdirSync(out,{recursive:true});
         return c.toDataURL('image/png').split(',')[1];
       });
       fs.writeFileSync(path.join(out,'参考视频-网格-合成同帧.png'),Buffer.from(sheet,'base64'));
-      await page.locator('#tongueGrid').check();await page.locator('#follow').selectOption('none');
+      await page.locator('#tongueGrid').check();await page.locator('#follow input[value="none"]').check();
       await page.locator('#ref').evaluate(v=>{v.currentTime=0;});
     }
     await page.locator('#full').click();assert.ok(await page.evaluate(()=>!!document.fullscreenElement));
@@ -395,7 +395,7 @@ fs.mkdirSync(out,{recursive:true});
       await page.mouse.move(box.x+24,box.y+box.height*.55);await page.mouse.down();
       await page.mouse.move(box.x+24+pixels,box.y+box.height*.55+vertical);await page.mouse.up();
     };
-    await page.locator('#follow').selectOption('none');
+    await page.locator('#follow input[value="none"]').check();
     await page.locator('#ref').evaluate(async v=>{
       const shown=new Promise(r=>v.requestVideoFrameCallback(r));
       v.currentTime=1.001;await shown;
@@ -476,9 +476,9 @@ fs.mkdirSync(out,{recursive:true});
     await page.locator('.view-options').screenshot({path:path.join(out,'三维预览-控制卡片.png')});
     await orbit(131);await inspect('口腔-侧面');
     const muscleOnly=await mesh.screenshot();
-    await page.locator('#tissues').check();await inspect('颊肌-神经示意');
+    await page.locator('#sectioned').uncheck();await inspect('颊肌-神经示意');
     assert.ok(!muscleOnly.equals(await mesh.screenshot()),'Tissue control should reveal the buccal branches');
-    await page.locator('#tissues').uncheck();await page.locator('#reset').click();
+    await page.locator('#cutaway').uncheck();await page.locator('#reset').click();
     await orbit(32);await inspect('牙弓-斜视');
     await page.locator('#wire').check();await inspect('解剖-唇及口周网格');
     await page.waitForFunction(async()=>!!(await (await fetch('/api/tongue-poses')).json()).j);
@@ -651,11 +651,9 @@ fs.mkdirSync(out,{recursive:true});
     await page.locator('#phase').evaluate(el=>{el.value=32;el.dispatchEvent(new Event('input'));});
     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
     assert.ok(!(await mesh.screenshot()).equals(frontTongue),'Front and retroflex views should differ');
-    await page.locator('#cutaway').uncheck();await page.locator('#follow').selectOption('actor');
+    await page.locator('#cutaway').uncheck();await page.locator('#follow input[value="actor"]').check();
     await page.locator('#reset').click();await page.locator('#wire').uncheck();
-    await page.locator('#compare').click();
-    assert.equal(await page.locator('#comparison video').count(),6);
-    await page.waitForFunction(()=>[...document.querySelectorAll('#comparison video')].every(v=>v.readyState>=2),null,{timeout:30000});
+    assert.equal(await page.locator('#compare, #comparison').count(),0);
     await page.screenshot({path:path.join(out,'实验工作台.png')});
     const source=path.join(media,'DH动作对照','自然站立-wav.mp4');
     await page.locator('#upload').setInputFiles(source);
@@ -665,20 +663,24 @@ fs.mkdirSync(out,{recursive:true});
     await ready('校准完成');
     assert.match(await page.locator('#samples').innerText(),/4 张/);
     if(process.argv.includes('--phonemes')){
+      page.once('dialog',d=>d.accept());
+      await page.locator('#personalActions .remove-clip').first().click();
       const file=path.join(root,'tmp','口型网格实验-舌位','普通话舌位回归.mp4');
       await page.locator('#upload').setInputFiles(file);
       await page.waitForFunction(()=>document.querySelector('#sourceLabel').textContent.endsWith('普通话舌位回归.mp4'),null,{timeout:120000});
-      await page.locator('details:has(#transcript) summary').click();
-      await page.locator('#transcript').fill('勒，基，诗。');
-      const response=page.waitForResponse(r=>r.url().endsWith('/api/reference-tongue'));
-      await page.locator('#alignTongue').click();
-      const {poses}=await (await response).json();
+      assert.equal(await page.locator('#transcript,#alignTongue').count(),0);
+      const {poses}=await page.evaluate(async()=>{
+        const reference=new URL(document.querySelector('#ref').src).pathname.split('/').at(-2);
+        const r=await fetch('/api/reference-tongue',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({reference,text:'勒，基，诗。',language:'zh-CN'})});
+        return r.json();
+      });
       assert.ok(poses.some(v=>v[0]>.8&&v[3]>.5)&&poses.some(v=>v[1]>.75)&&poses.some(v=>v[3]<-.55),
         'Aligned original audio should contain lateral, palatal and retroflex gestures');
-      await ready('原声舌位已对齐');
+      await page.reload();await ready('已就绪');await page.locator('#reset').click();
       // Inspect the persisted video drive itself without engaging a teaching card.
       await page.locator('#cutaway').check();await page.locator('#sectioned').check();
-      await page.locator('#follow').selectOption('none');await page.locator('#reset').click();await orbit(119);
+      await page.locator('#follow input[value="none"]').check();await orbit(119);
       const samples=await page.evaluate(async()=>{
         const video=document.querySelector('#ref'),url=new URL('track.json',video.src);
         const motion=await (await fetch(url)).json();
@@ -719,6 +721,6 @@ fs.mkdirSync(out,{recursive:true});
       }
     }
     assert.deepEqual(errors,[]);
-    console.log(JSON.stringify({videoUpload:true,photoFit:true,orbit:true,fullscreen:true,comparisons:await page.locator('#comparison video').count(),tts:voice}));
+    console.log(JSON.stringify({videoUpload:true,photoFit:true,orbit:true,fullscreen:true,tts:voice}));
   }finally{await browser.close();}
 })().catch(e=>{console.error(e.message);process.exitCode=1;});

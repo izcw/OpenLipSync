@@ -1,16 +1,20 @@
-# 口型网格实验
+# OpenLipSync
 
-在全屏网页中用说话视频驱动三维嘴部，并把同一条唇形轨迹迁移给阿央。实验服务、角色资料和输出均与正式播放器独立。
+**Real-Time Lip Sync for Digital Humans via 3D Oral Modeling and Lip Motion Retargeting**
+
+OpenLipSync 基于三维口腔建模与唇形重定向，实现数字人实时唇形同步。它从语音生成口型，或从参考视频中提取嘴部动作，再根据目标人物的唇形和头部姿态调整动作，带动嘴唇、牙齿、舌头和口周肌肉协同运动。
+
+网页工作台支持普通话、粤语和美式英语发音演示，可逐帧对比参考视频、三维模型和数字人合成画面。默认角色为阿央，实验服务、角色资料和输出均与正式播放器独立。
 
 ## 启动与入口
 
 从工作区根目录用 PowerShell 7 运行：
 
 ```powershell
-pwsh -File ./experiments/mouth-rig-lab/start.ps1
+pwsh -File ./experiments/OpenLipSync/start.ps1
 ```
 
-打开 [本机口型实验室](http://127.0.0.1:18779/)，点击右上角“全屏”。首次启动会从项目已有素材生成角色校准、示例轨迹和星云独立样片。运行依赖来自工作区的 `tools/py-VideoMatting/.venv`、`tools/ffmpeg` 和 `experiments/musetalk15`。
+打开 [本机 OpenLipSync 工作台](http://127.0.0.1:18779/)，点击右上角“全屏”。首次启动会从项目已有素材生成角色校准、示例轨迹和星云独立样片。运行依赖来自工作区的 `tools/py-VideoMatting/.venv`、`tools/ffmpeg` 和 `experiments/musetalk15`。
 
 ## 三项实验
 
@@ -20,7 +24,7 @@ pwsh -File ./experiments/mouth-rig-lab/start.ps1
 | 同一轨迹换成阿央 | 点击“星云参考”，查看星云采样、三维网格和阿央讲解动作。也可以上传同角色按文件名排序的 2–20 张照片重新拟合形象。 | 阿央沿用自身嘴角、唇纹和动作头姿。观察露齿、嘴角和口腔边缘；自定义照片角色以其首张照片的头姿合成。 |
 | 只有语音时预测口型 | 选择带清晰人声的参考视频，输入新句子，点击“合成并驱动”。 | MiniMax 生成整句语音后，本地根据参考录音学习的声学特征与唇形对应关系预测轨迹，按实际音频时间播放。星云无声采样仅用于视频驱动。 |
 
-默认示例采用项目已有 Wav2Lip + GAN 画面与对应录音，用来验证复现能力。在“效果对照”展开 DH_live_mini 2.0、Wav2Lip + GAN、Wav2Lip、MuseTalk 1.5 、LatentSync 1.5 和星云。对默认台词，五种已有模型样片跟随主时间轴；用户上传其他台词时，保留独立播放。页面不为每次上传重新运行外部模型。
+默认示例采用项目已有 Wav2Lip + GAN 画面与对应录音，用来验证复现能力。
 
 ## 实现
 
@@ -38,10 +42,10 @@ pwsh -File ./experiments/mouth-rig-lab/start.ps1
 先启动服务，再在工作区根目录运行：
 
 ```powershell
-node experiments/mouth-rig-lab/verify.cjs
-node experiments/mouth-rig-lab/export.cjs
-node experiments/mouth-rig-lab/export.cjs --xingyun
-& tools/py-VideoMatting/.venv/Scripts/python.exe -X utf8 experiments/mouth-rig-lab/benchmark.py
+node experiments/OpenLipSync/verify.cjs
+node experiments/OpenLipSync/export.cjs
+node experiments/OpenLipSync/export.cjs --xingyun
+& tools/py-VideoMatting/.venv/Scripts/python.exe -X utf8 experiments/OpenLipSync/benchmark.py
 ```
 
 `verify.cjs --speech` 额外向 MiniMax 提交一句试读。普通验收不调用计费接口。验收通过本机 Chrome 检查上传、重新拟合、全屏、旋转和六路对照。导出程序从同一 WebGL 预览逐帧采集，原始试读音频与导出的动作样片保存在本机。
@@ -55,7 +59,7 @@ node experiments/mouth-rig-lab/export.cjs --xingyun
 
 ## 相同输入与实时性能
 
-运行 `node experiments/mouth-rig-lab/realtime.cjs` 检查当前浏览器的实际绘制与源帧取样速率。加上 `--speech --capture` 会调用一次 MiniMax 并录制当前角色画面与扬声器所用的同一音轨。记录包含 GPU、画面尺寸、声学预测数量、首块排定播放时间与缓冲中断数。真实设备出声时间另需回录。参考视频的唇缘与头姿在上传时预提取；实时试读直接从新到达的声音计算动作。
+运行 `node experiments/OpenLipSync/realtime.cjs` 检查当前浏览器的实际绘制与源帧取样速率。加上 `--speech --capture` 会调用一次 MiniMax 并录制当前角色画面与扬声器所用的同一音轨。记录包含 GPU、画面尺寸、声学预测数量、首块排定播放时间与缓冲中断数。真实设备出声时间另需回录。参考视频的唇缘与头姿在上传时预提取；实时试读直接从新到达的声音计算动作。
 
 | 现有对照 | 在本项目中如何生成或使用 | 能回答的问题 |
 | --- | --- | --- |
@@ -79,7 +83,7 @@ Tripo 可用于制作候选牙列与舌面模型。实验优先使用可调整�
 在新的 Windows 工作区，从工作区根目录安装实验的读音词典。
 
 ```powershell
-& tools/py-VideoMatting/.venv/Scripts/python.exe -m pip install --target experiments/mouth-rig-lab/.deps espeakng-loader==0.2.4
+& tools/py-VideoMatting/.venv/Scripts/python.exe -m pip install --target experiments/OpenLipSync/.deps espeakng-loader==0.2.4
 ```
 
 查看星云和本实验同轨迹的整头、嘴部，以及五个已有方案同声画面，可在执行两次导出后运行 `compare_frames.py`。同一分组内按参考开口分位选择四个时刻，所有行共用时刻，按眼间距对齐显示大小。渲染比较中的牙列署名为 BodyParts3D © DBCLS，OrganUI 与本实验改编，CC BY-SA 2.1 Japan。

@@ -90,7 +90,30 @@ def summarize(frames):
     return neutral.round(5).tolist()
 
 
-def track(path):
+def actor_region(img, region):
+    h,w=img.shape[:2]
+    x,y,r,b=region
+    return img[int(y*h):int(b*h),int(x*w):int(r*w)]
+
+
+def find_actor_region(path):
+    cap=cv2.VideoCapture(str(path))
+    try:
+        with detector() as model:
+            for index in (0, 6, 18, 36):
+                cap.set(cv2.CAP_PROP_POS_FRAMES,index)
+                ok,img=cap.read()
+                if not ok:break
+                for region in [(0,0,1,1),(0,0,1,.5),(.22,0,.78,.36),
+                               (0,0,.5,.5),(.5,0,1,.5),(.25,.25,.75,.75)]:
+                    if measure(model,actor_region(img,region)):
+                        return region
+    finally:
+        cap.release()
+    return (0,0,1,1)
+
+
+def track(path,region=None):
     cap = cv2.VideoCapture(str(path))
     fps = cap.get(cv2.CAP_PROP_FPS) or 25
     frames, times = [], []
@@ -110,7 +133,17 @@ def track(path):
                 if times and t-times[-1]<15:
                     continue
                 times.append(round(t))
-                frames.append(measure(model,img,times[-1]))
+                view=actor_region(img,region) if region else img
+                pose=measure(model,view,times[-1])
+                if pose and region:
+                    # Local landmarks are eye-normalized. Only origin and scale
+                    # are defined in normalized full-frame coordinates.
+                    h,w=img.shape[:2]
+                    vh,vw=view.shape[:2]
+                    x,y=pose['origin']
+                    pose['origin']=[(int(region[0]*w)+x*vw)/w,(int(region[1]*h)+y*vh)/h]
+                    pose['scale']*=vw/w
+                frames.append(pose)
     finally:
         cap.release()
     neutral=summarize(frames)

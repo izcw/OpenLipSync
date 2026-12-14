@@ -32,7 +32,7 @@ const assert=require('node:assert/strict');
  await p.locator('#phase').evaluate(el=>{el.value=55;el.dispatchEvent(new Event('input'))});
  const shots=[],models=[];
  for(const mode of ['actor','none','reference']){
-   await p.selectOption('#follow',mode);
+   await p.check(`#follow input[value="${mode}"]`);
    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))));
    shots.push(await p.locator('#result').screenshot());
    models.push(await p.locator('#mesh').screenshot());
@@ -40,7 +40,7 @@ const assert=require('node:assert/strict');
  assert(shots.every(s=>s.equals(shots[0])));
  assert(!models[0].equals(models[1])&&!models[1].equals(models[2]));
  await p.locator('.panels').screenshot({path:'../../output/口型网格实验/验收/联动-x.png'});
- await p.reload();await ready();assert.equal(await p.inputValue('#follow'),'reference');
+ await p.reload();await ready();assert.equal(await p.inputValue('#follow input:checked'),'reference');
  for(const [tab,key,clip] of [['enTab','i','feet'],['yueTab','b','baa1']]){
    await p.click('#'+tab);await p.click('[data-phone="'+key+'"]');
    await p.waitForFunction(s=>{const v=document.querySelector('#demoVoice');return v.src.endsWith(s+'.mp3')&&v.currentTime>0},clip);

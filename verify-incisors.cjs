@@ -9,7 +9,7 @@ const assert=require('node:assert/strict');
  for(const v of [true,false]){
    await p.locator('#trace').setChecked(v);await p.reload();await ready();assert.equal(await p.isChecked('#trace'),v);
  }
- await p.uncheck('#tongueGrid');await p.selectOption('#follow','none');
+ await p.uncheck('#tongueGrid');await p.check('#follow input[value="none"]');
  await p.click('[data-phone=t]');await p.waitForFunction(()=>Number(document.querySelector('#phase').value)>3);
  for(const t of [25,55,80]){
    await p.locator('#phase').evaluate((el,t)=>{el.value=t;el.dispatchEvent(new Event('input'))},t);
