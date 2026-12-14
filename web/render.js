@@ -1,5 +1,5 @@
 // Two observed contours, with smooth interpolation between the measured anchors.
-import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.7';
+import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.8';
 const N=288, LIP=20, LAYERS=44, BACK=19;
 const totalRings=LAYERS+1+BACK;
 const mix = (a,b,t) => a.map((v,k)=>v+(b[k]-v)*t);
@@ -89,8 +89,9 @@ function lipMaterialUV(){
     const key=Math.min(9,Math.floor(u*10)),f=u*10-key;
     const at=row=>row[key]*(1-f)+row[key+1]*f;
     for(let j=0;j<totalRings;j++){
-      if(j>LIP&&j<=LAYERS)continue;
-      const ring=j<=LIP?j/LIP:1-(j-LAYERS)/(BACK+1);
+      const skin=j>LIP&&j<=LAYERS;
+      if(skin&&j>LIP+5)continue;
+      const ring=skin?1:j<=LIP?j/LIP:1-(j-LAYERS)/(BACK+1);
       // Keep the photographed contact shadow on the crest. Return to
       // vermilion inside so opening the mouth never duplicates the seam.
       const inside=j>LAYERS;
@@ -99,7 +100,11 @@ function lipMaterialUV(){
       const offset=(j*N+i)*3;
       uv[offset]=(395.5+159*u)/910;
       uv[offset+1]=(y+.5+(edge-y)*t)/898;
-      const fade=inside ? 1-innerLipFade(ring) : smoothStep(clip((1-t)/.32,0,1));
+      // Carry the same color across the mesh boundary, then fade into skin.
+      const distance=skin?(j-LIP)/5:0;
+      if(skin)uv[offset+1]+=(top?-1:1)*distance*19/898;
+      const fade=inside ? 1-innerLipFade(ring) :
+        1-smoothStep(clip((t-.45+distance*.47)/1.02,0,1));
       uv[offset+2]=fade*smoothStep(clip(Math.sin(Math.PI*u)*2.6,0,1));
     }
   }
@@ -359,7 +364,7 @@ function webgl(canvas) {
     vec3 c=textured>.5?texture2D(texA,a).rgb:color*(.95-.36*depth);
     if(blend>0.)c=mix(c,texture2D(texB,b).rgb,blend);
     if(lipWeight>.0){
-      c=mix(c,texture2D(texB,b).rgb,lipWeight*.94);
+      c=mix(c,texture2D(texB,b).rgb,lipWeight*.86);
     }
     if(pointSize>1.&&distance(gl_PointCoord,vec2(.5))>.5)discard;
     c*=mix(1.,tone,sculpt*(1.-.78*lipWeight));
@@ -936,7 +941,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         const wall=visibleInterior?lipReturn:backShell;
         if(!visibleInterior)mesh.draw(wall,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
         mesh.draw(lipSurface,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
-        if(showSkin)mesh.draw(skinSurface,[1,1,1],identity.image);
+        if(showSkin)mesh.draw(skinSurface,[1,1,1],identity.image,identity.image,0,false,false,false,1,lipImage);
         mesh.offset(false);
         if(wire&&frontVisible){
           if(showSkin){

@@ -1,5 +1,5 @@
-import {stage,topology,enamelExposure} from './render.js?v=1214.7';
-import {startStream} from './stream.js?v=1214.7';
+import {stage,topology,enamelExposure} from './render.js?v=1214.8';
+import {startStream} from './stream.js?v=1214.8';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
 let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
@@ -74,7 +74,7 @@ async function character(id){
     if(loaded[0].nasalSurface)loaded[0].nasalSurface.profile={
       step:2/29,baseBehindLip:1/29,relief:[0,3,6,7,7,6,4,3,1,0,0].map(px=>px/29)
     };
-    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.7',import.meta.url);
+    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.8',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
   profile=loaded;profileId=id;localStorage.setItem('rigProfile',id);dirty=true;
@@ -198,10 +198,10 @@ $('live').onclick=async()=>{
 $('reset').onclick=()=>scene.reset();$('follow').onchange=()=>dirty=true;
 const examples=new Map(), phoneGroups=new Map();
 const voice=$('demoVoice');
-let language='zh-CN', group='', selected='', gestureStart=null, requestNumber=0;
+let language='zh-CN', group='', selected='', releaseStart=null, requestNumber=0;
 function setPhase(percent){$('phase').value=Math.min(100,Math.max(0,percent));}
 function stopDemo(){
-  requestNumber++;voice.pause();gestureStart=null;selected='';dirty=true;
+  requestNumber++;voice.pause();releaseStart=null;selected='';dirty=true;
   $('syllable').hidden=true;$('articulationHint').textContent='';setPhase(0);
   $('followVideo').setAttribute('aria-pressed','true');
   for(const b of $('phoneCards').children)b.setAttribute('aria-pressed','false');
@@ -247,23 +247,21 @@ for(const b of document.querySelectorAll('[data-lang]')){
   };
 }
 function activeExample(){return examples.get(language+'/'+selected);}
-async function playExample(key){
+async function playExample(key,rate=1){
   stopDemo();media.pause();selected=key;const ticket=requestNumber,id=language+'/'+key;
   $('followVideo').setAttribute('aria-pressed','false');renderCards();
   try{
     if(!examples.has(id))examples.set(id,await json('/api/articulation/'+encodeURIComponent(key)+'?language='+language));
     if(ticket!==requestNumber)return;
     const demo=activeExample();voice.src=demo.audio;
-    $('articulationHint').textContent=demo.hint;$('syllable').hidden=false;gestureStart=performance.now();dirty=true;
-  }catch(e){if(ticket===requestNumber){stopDemo();message(e.message,true);}}
+    $('articulationHint').textContent=demo.hint;$('syllable').hidden=false;dirty=true;
+    voice.playbackRate=rate;
+    await voice.play();
+  }catch(e){if(ticket===requestNumber&&e.name!=="AbortError"){stopDemo();message(e.message,true);}}
 }
 function inspectedGesture(now){
   const example=activeExample();if(!example)return {};
-  if(!voice.paused)setPhase(100*voice.currentTime/(example.tongue.length*.02));
-  else if(gestureStart!==null){
-    setPhase((now-gestureStart)/18);
-    if(Number($('phase').value)>=100)gestureStart=null;
-  }
+  if(!voice.paused)setPhase(100*voice.currentTime/(voice.duration||example.tongue.length*.02));
   const sample=Number($('phase').value)/100*(example.tongue.length-1),i=Math.floor(sample);
   const interpolate=poses=>poses[i].map((v,k)=>{
     const next=poses[Math.min(i+1,poses.length-1)][k],t=sample-i;
@@ -272,12 +270,21 @@ function inspectedGesture(now){
     const right=slope(next-v,(poses[i+2]?.[k]??next)-next);
     return v+(next-v)*t*t*(3-2*t)+t*(1-t)*((1-t)*left-t*right);
   });
-  return {tongue:interpolate(example.tongue),lips:interpolate(example.lips)};
+  const tongue=interpolate(example.tongue),lips=interpolate(example.lips);
+  // The recording can end on a vowel. Ease into a sealed resting pose,
+  // keeping the selected card available for replay and scrubbing.
+  if(sample===example.tongue.length-1){
+    const t=releaseStart===null?1:Math.max(0,Math.min(1,(now-releaseStart)/110));
+    if(t===1)releaseStart=null;
+    const rest=t*t*(3-2*t);
+    return {tongue:tongue.map((v,k)=>v*(1-rest)+([.08,.12,.13,.10][k]??0)*rest),
+      lips:lips.map((v,k)=>v*(1-rest)+(k===1?rest:0))};
+  }
+  return {tongue,lips};
 }
-$('repeatGesture').onclick=()=>playExample(selected);
-$('hear').onclick=()=>{gestureStart=null;voice.currentTime=0;voice.play().catch(e=>message(e.message,true));dirty=true;};
-voice.onended=()=>{setPhase(100);dirty=true;};
-$('phase').oninput=()=>{voice.pause();gestureStart=null;dirty=true;};
+$('repeatGesture').onclick=()=>playExample(selected,.65);
+voice.onended=()=>{if(!voice.ended||!selected)return;setPhase(100);releaseStart=performance.now();dirty=true;};
+$('phase').oninput=()=>{voice.pause();releaseStart=null;dirty=true;};
 $('followVideo').onclick=stopDemo;
 function syncViewCards(){
   const anatomy=$('cutaway').checked;
@@ -287,7 +294,17 @@ function syncViewCards(){
   $('tissues').closest('label').title=(anatomy?'':'打开口腔解剖后可查看。')+'红色为颊肌，浅黄色为面神经颊支的示意走向。';
   $('tissueKey').hidden=!anatomy||!$('tissues').checked;dirty=true;
 }
-for(const id of ['cutaway','wire','skin','sectioned','tongueGrid','tissues'])$(id).onchange=syncViewCards;
+const viewIds=['cutaway','wire','skin','sectioned','tongueGrid','tissues'];
+const viewKey='mouthRig.view.v1';
+let savedView;
+try{savedView=JSON.parse(localStorage.getItem(viewKey));}catch{}
+for(const id of viewIds){
+  if(typeof savedView?.[id]==='boolean')$(id).checked=savedView[id];
+  $(id).onchange=()=>{
+    syncViewCards();
+    try{localStorage.setItem(viewKey,JSON.stringify(Object.fromEntries(viewIds.map(k=>[k,$(k).checked]))));}catch{}
+  };
+}
 syncViewCards();
 $('trace').onchange=()=>dirty=true;
 const zoomPanels=[ref.parentElement,$('result').parentElement];
@@ -402,7 +419,7 @@ function update(now=0){
     target={...pose,width:action.videoWidth,height:action.videoHeight,image:actionPTS===null?action:actionFrame};
   }else action.pause();
   const resting=Boolean(media.ended || (media.paused && (videoFrame?referenceIdle:live||t<.001)));
-  if(i!==previous||dirty||!media.paused||gestureStart!==null||!voice.paused||resting!==lastResting){
+  if(i!==previous||dirty||!media.paused||releaseStart!==null||!voice.paused||resting!==lastResting){
     lastResting=resting;
     const span=track.times[i+1]-track.times[i],frac=span>0&&span<=100?Math.max(0,Math.min(1,(t*1000-track.times[i])/span)):0;
     const sourceFrame=track.frames[i];
