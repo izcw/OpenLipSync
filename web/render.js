@@ -61,13 +61,21 @@ for(const rings of [Array.from({length:LIP+1},(_,j)=>j),innerWall]){
 }
 const cavity=[];
 // End the exposed lip where its material has fully faded into the lining.
-const returnSteps=Math.ceil(.4*(BACK+1));
+const returnSteps=Math.round(.55*(BACK+1));
+const returnEnd=returnSteps/(BACK+1);
+function innerLipFade(t){
+  return smoothStep(clip((t-.17)/(returnEnd-.17),0,1));
+}
 const throatRing=innerWall[innerWall.length-1-returnSteps];
 const lipReturn=backShell.slice(-returnSteps*N*6);
 const innerOpening=[];
 const lipSurface=triangles.slice(0,LIP*N*6);
 // Registered contours of the generated 1536 × 1024 albedo, left to right.
 // Each lip samples its own side of the closed seam as the aperture opens.
+function lipStrip(ring,back){
+  // Reserve the inner third of the source lip for the curved return.
+  return back?.32*(1-clip(ring/returnEnd,0,1)):.32+.68*smoothStep(ring);
+}
 function lipMaterialUV(){
   const seam=[453,470,470,464,460,467,462,460,462,460,448];
   const upper=[453,390,329,272,207,235,205,261,323,389,448];
@@ -79,7 +87,8 @@ function lipMaterialUV(){
     const at=row=>row[key]*(1-f)+row[key+1]*f;
     for(let j=0;j<totalRings;j++){
       if(j>LIP&&j<=LAYERS)continue;
-      const t=j<=LIP?j/LIP:1-(j-LAYERS)/(BACK+1);
+      const ring=j<=LIP?j/LIP:1-(j-LAYERS)/(BACK+1);
+      const t=lipStrip(ring,j>LAYERS);
       const edge=at(top?upper:lower),y=at(seam);
       const offset=(j*N+i)*3;
       uv[offset]=(148+1234*u)/1536;
@@ -676,7 +685,7 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
         if(k===2&&nasalWeight)v+=(c[2]+size*nasalZ-v)*nasalWeight;
         if(textureUV&&rim&&!skin&&k<2){
           // Continue the same strip of vermilion over the crest into the mouth.
-          const strip=back?.21*(1-smoothStep(clip(ringT/.42,0,1))):.21+.79*t;
+          const strip=lipStrip(ringT,back);
           v=inner[k]+(outer[k]-inner[k])*strip;
         }
         if(textureUV&&k===1)v+=size*crop;
@@ -688,9 +697,9 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
         // Both surfaces meet at the same value and tangent at the wet line.
         const rimLight=.85+.15*smoothStep(clip(ringT/.45,0,1));
         if(back){
-          out[offset+5]=1-smoothStep(clip(ringT/.40,0,1));
+          out[offset+5]=1-innerLipFade(ringT);
           const seamLight=lipRoll?1-(lower?.21:.28)*lipRoll*lobe:.85;
-          out[offset+6]=seamLight*(1-.47*smoothStep(clip(ringT/.56,0,1)));
+          out[offset+6]=seamLight*(1-.32*innerLipFade(ringT));
         }else if(lipRoll&&!skin){
           // Light rolls over the lower lip and falls away into the wet line.
           // Both the light and the displacement fade out at the commissures.
@@ -865,7 +874,9 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         return {origin:mouthOrigin,sin:Math.sin(angle),cos:Math.cos(angle)};
       };
       const dental=contactAt(inspectionGap);
-      const visibleInterior=frontVisible&&(inspectLips?inspectLips[0]>.001:!resting);
+      // The incisal edges remain visible past profile. Let the specimen
+      // walls and the depth buffer occlude them as the camera turns.
+      const visibleInterior=inspectLips?inspectLips[0]>.001:!resting;
       const bounds=specimen.rim;
       const rim=showSkin&&(!cutaway||wire)?{x:centerTarget[0]+bounds.x*mouthWidth,
         y:centerTarget[1]+bounds.y*mouthWidth,rx:bounds.rx*mouthWidth,ry:bounds.ry*mouthWidth}:null;
@@ -908,6 +919,8 @@ export function stage(meshCanvas,actorCanvas,invalidate){
           mesh.draw(nodes,[.75,1,.91],null,null,0,false,false,false,2.6);
         }
         mesh.mask(1);mesh.depthWrite(false);mesh.colorWrite(false);mesh.draw(innerOpening,[0,0,0]);
+        mesh.draw(lipReturn,[0,0,0]);
+        mesh.draw(cavity,[0,0,0]);
         // The inner aperture can extend beyond the visible seam at a
         // pursed corner. Exclude the visible vermilion samples.
         mesh.mask(3);mesh.draw(lipSurface,[0,0,0]);
