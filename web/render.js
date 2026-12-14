@@ -1,5 +1,5 @@
 // Two observed contours, with smooth interpolation between the measured anchors.
-import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.16';
+import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.18';
 const N=288, LIP=20, LAYERS=44, BACK=19;
 const totalRings=LAYERS+1+BACK;
 const mix = (a,b,t) => a.map((v,k)=>v+(b[k]-v)*t);
@@ -852,6 +852,53 @@ export function stage(meshCanvas,actorCanvas,invalidate){
     }
     return cache.get(sample.p);
   }
+  const pos=uv=>[uv[0]*2-1,1-uv[1]*2,0];
+  // Composition accepts only an actor and the solved rig, never a reference
+  // frame, reference pixels or detector scores. Orbit controls stay local.
+  function compose(s,rig){
+      if(!s.p)return;
+      const {lips,resting,lipsAtRest,tissue,expression,aperture,rounding,dental,
+        mouthOrigin,mouthWidth,jaw,tongue,demoLight}=rig;
+      const native=nativeCoordinates(s);
+      if(resting){
+        if(apertureProfile(s.p).every(gap=>gap<.005))return;
+        fillSurface(surface,lips,s.p,p=>pos(uv(p,s)),native,null);
+        actor.vertices(surface);actor.draw(triangles,[1,1,1],s.image,s.image,0,false,true);
+        return;
+      }
+      if(lipsAtRest&&!tissue?.some(p=>p.some(v=>Math.abs(v)>.0001)))return;
+      const lipRoll=smoothStep(clip(aperture/.13,0,1));
+      fillSurface(surface,lips,s.p,p=>pos(uv(p,s)),native,tissue,expression,null,null,false,lipRoll,rounding,dental,LAYERS+1);
+      actor.vertices(surface);
+      if(lipsAtRest){
+        actor.draw(skinSurface,[1,1,1],s.image,s.image,0,false,true);
+        return;
+      }
+      actor.draw(triangles,[1,1,1],s.image,s.image,0,false,true,lipRoll>0);
+      actor.mask(1);
+      actor.draw(cavity,[.20,.065,.075]);
+      actor.mask(2);
+      const gap=aperture;
+      if(gap>0){
+        const projectOral=p=>{
+          const point=p.map((v,k)=>v*mouthWidth+mouthOrigin[k]);
+          const v=pos(uv(point,s));v[2]=rotate(p,s.r)[2]*.55;return v;
+        };
+        actor.clearDepth();
+        drawLining(actor,surface,lips,mouthOrigin,mouthWidth,projectOral,jaw);
+        const light=[1+.06*lipRoll,1+.16*lipRoll];
+        actor.oral(projectOral,jaw,tongue,1,false,false,false,false,light,demoLight);
+      }
+      actor.mask(0);
+      if(gap>0)actor.matchAperture(surface,lipEdgeSpread(s)*(1-.14*lipRoll));
+      // Measure the visible gap perpendicular to the projected mouth, including head roll.
+      const dx=(surface[N/2*7]-surface[0])*actorCanvas.width*.5;
+      const dy=(surface[N/2*7+1]-surface[1])*actorCanvas.height*.5;
+      const lx=(surface[3*N/4*7]-surface[N/4*7])*actorCanvas.width*.5;
+      const ly=(surface[3*N/4*7+1]-surface[N/4*7+1])*actorCanvas.height*.5;
+      const span=Math.hypot(dx,dy);
+      return Math.abs(dx*ly-dy*lx)>Math.max(span,span*span*.035);
+  }
   meshCanvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];meshCanvas.setPointerCapture(e.pointerId);};
   meshCanvas.onpointerup=meshCanvas.onpointercancel=()=>{drag=null;};
   meshCanvas.onpointermove=e=>{
@@ -866,7 +913,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
 
       const s=action||samples[0];
       mesh.clear([.041,.085,.10]);actor.clear([.91,.93,.92],s);
-      const pos=uv=>[uv[0]*2-1,1-uv[1]*2,0];
+
       actor.vertices([[0,0],[1,0],[0,1],[1,1]].flatMap(u=>[...pos(u),...u,...u]));
       actor.draw(quad,[1,1,1],s.image);
       if(inspectLips){
@@ -978,7 +1025,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const fit=zoom*.88/specimen.radius[Number(cutaway)];
       const projectMesh=point=>{
         const centered=cutaway?point:[point[0],point[1],point[2]-.095];
-        const v=follow?rotate(centered,s.r):centered;
+        const v=follow?rotate(centered,follow===true?s.r:follow):centered;
         const x=v[0]*Math.cos(yaw)+v[2]*Math.sin(yaw), z=v[2]*Math.cos(yaw)-v[0]*Math.sin(yaw);
         const y=v[1]*Math.cos(pitch)-z*Math.sin(pitch);
         // Fit a rotation-invariant envelope (in resting mouth widths) into
@@ -1035,13 +1082,21 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const dental=contactAt(inspectionGap);
       // The incisal edges remain visible past profile. Let the specimen
       // walls and the depth buffer occlude them as the camera turns.
+      const tissue=resting||inspectLips?null:frame.tissue?.map((row,i)=>
+        row.map((v,k)=>clip(v-(referenceVideo?s.tissue?.[i]?.[k]||0:0),-.10,.10)));
+      const expression=demoMuscle||(resting?null:frame.expression?.map((v,i)=>
+        v-(referenceVideo?s.expression?.[i]||0:0)));
+      const lipsAtRest=meshLips===s.p||(!inspectLips&&!referenceVideo&&
+        pts.every((p,i)=>p.every((v,k)=>Math.abs(v-neutral[i][k])<1e-6)));
+      const rig={lips:meshLips,resting,lipsAtRest,tissue,expression,aperture:meshGap,
+        rounding,dental,mouthOrigin,mouthWidth,jaw:inspectionGap,tongue,demoLight};
       const visibleInterior=inspectLips?inspectLips[0]>.001:!resting;
       const bounds=specimen.rim;
       const rim=showSkin&&(!cutaway||wire)?{x:centerTarget[0]+bounds.x*mouthWidth,
         y:centerTarget[1]+bounds.y*mouthWidth,rx:bounds.rx*mouthWidth,ry:bounds.ry*mouthWidth}:null;
       if(!cutaway){
         const meshRoll=smoothStep(clip(meshGap/.13,0,1));
-        fillSurface(view,meshLips,base.p,projectLocal,nativeCoordinates(identity,true),inspectLips?null:frame.tissue,demoMuscle||(resting?null:frame.expression),nose,rim,false,meshRoll,
+        fillSurface(view,meshLips,base.p,projectLocal,nativeCoordinates(identity,true),rig.tissue,rig.expression,nose,rim,false,meshRoll,
           inspectLips?clip(inspectLips[2]/.12,0,1):rounding,dental);
         const last=showSkin?LAYERS:LIP;
         // Extrude the displayed perimeter to one continuous posterior disk.
@@ -1097,105 +1152,17 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       // video is paused on a completely different vowel.
       const anatomical=p=>projectMesh([p[0],p[1]-.07,p[2]-.63]);
       if(cutaway||visibleInterior)mesh.oral(cutaway?anatomical:p=>projectMesh(p.map((v,j)=>v+origin[j])),inspectionGap,
-        inspectTongue||tongue,1,tongueGrid,cutaway,cutaway&&sectioned,tissues,inspectLips?null:exposure,demoLight);
+        rig.tongue,1,tongueGrid,cutaway,cutaway&&sectioned,tissues,null,demoLight);
       mesh.mask(0);
       if(cutaway&&wire){
-        fillSurface(view,meshLips,base.p,p=>anatomical(p.map((v,k)=>(v-mouthOrigin[k])/mouthWidth)),native,inspectLips?null:frame.tissue,demoMuscle||(resting?null:frame.expression),null,rim,false,0,0,dental);
+        fillSurface(view,meshLips,base.p,p=>anatomical(p.map((v,k)=>(v-mouthOrigin[k])/mouthWidth)),native,rig.tissue,rig.expression,null,rim,false,0,0,dental);
         mesh.vertices(view);mesh.depth(true);
         if(showSkin)mesh.draw(muscleLines,[.46,.36,.26],null,null,0,true);
         mesh.draw(lines,[.24,.58,.57],null,null,0,true);
         mesh.draw(nodes,[.64,.83,.77],null,null,0,false,false,false,1.8);
         mesh.depth(false);
       }
-      if(!s.p)return;
-      // Preserve a photographed closed lip at rest. A visibly open action
-      // frame needs the same contact warp as the 3-D lip.
-      if(resting){
-        if(apertureProfile(s.p).every(gap=>gap<.005))return;
-        fillSurface(surface,dst,s.p,p=>pos(uv(p,s)),native,null);
-        actor.vertices(surface);actor.draw(triangles,[1,1,1],s.image,s.image,0,false,true);
-        return;
-      }
-      const lipsAtRest=dst===s.p||(!inspectLips&&!referenceVideo&&pts.every((p,i)=>p.every((v,k)=>Math.abs(v-neutral[i][k])<1e-6)));
-      if(lipsAtRest&&!frame.tissue?.some(p=>p.some(v=>Math.abs(v)>.0001)))return;
-      // The current action frame already includes its cheek and lip motion.
-      // Apply only the residual measured in the head-local coordinate system.
-      const tissue=referenceVideo&&s.tissue&&frame.tissue?
-        frame.tissue.map((row,i)=>row.map((v,k)=>clip(v-s.tissue[i][k],-.10,.10))):frame.tissue;
-      const expression=demoMuscle?demoMuscle:referenceVideo&&s.expression&&frame.expression?
-        frame.expression.map((v,i)=>v-s.expression[i]):frame.expression;
-      const lipRoll=smoothStep(clip(aperture/.13,0,1));
-      // A dark aperture expands perceptually after sampling a low-resolution
-      // face. Tuck the wet line inward by a subpixel where the cavity is open.
-      const cornersPx=[s.p[0],s.p[10]].map(p=>uv(p,s));
-      const pixels=Math.hypot((cornersPx[0][0]-cornersPx[1][0])*s.width,
-        (cornersPx[0][1]-cornersPx[1][1])*s.height);
-      const openWeight=smoothStep(clip((aperture-.05)/.08,0,1));
-      const inset=Math.min(.018,.58/Math.max(1,pixels))*openWeight;
-      let displayed=dst;
-      if(inset>0){
-        displayed=dst.slice();
-        const upAxis=lipAxes(s.p)?.axis[1]||[0,1,0];
-        for(let j=1;j<10;j++){
-          const up=20+j,down=40-j;
-          const gap=Math.max(0,dst[down][1]-dst[up][1]);
-          // The inner rim travels farther than the outer lip during opening.
-          // Fit this roll to the thickness of the actor's own lips at this
-          // column. Closed lips and both commissures keep their source shape.
-          const localGap=dot(diff(dst[down],dst[up]),upAxis);
-          const originalGap=Math.max(0,dot(diff(s.p[down],s.p[up]),upAxis));
-          const upperThickness=Math.max(0,dot(diff(dst[up],dst[j]),upAxis));
-          const lowerThickness=Math.max(0,dot(diff(dst[20-j],dst[down]),upAxis));
-          const roll=Math.min(.24,.40*Math.max(0,localGap-originalGap)/
-            Math.max(.001*mouthWidth,upperThickness+lowerThickness))*openWeight;
-          displayed[j]=dst[j].map((v,k)=>v+upAxis[k]*upperThickness*roll);
-          displayed[20-j]=dst[20-j].map((v,k)=>v-upAxis[k]*lowerThickness*roll);
-          const change=Math.min(.20*gap,inset*mouthWidth*Math.sin(j*Math.PI/10));
-          displayed[up]=dst[up].slice();displayed[down]=dst[down].slice();
-          for(let k=0;k<3;k++){
-            displayed[up][k]+=.4*change*upAxis[k];
-            displayed[down][k]-=.6*change*upAxis[k];
-          }
-        }
-      }
-      // Keep the upper arch rigid. Match the specimen hinge without a
-      // second vertical translation of the teeth in the portrait.
-      const portraitJaw=inspectionGap;
-      fillSurface(surface,displayed,s.p,p=>pos(uv(p,s)),native,tissue,expression,null,null,false,lipRoll,rounding,contactAt(portraitJaw),LAYERS+1);
-      actor.vertices(surface);
-      if(lipsAtRest){
-        actor.draw(skinSurface,[1,1,1],s.image,s.image,0,false,true);
-        return;
-      }
-      actor.draw(triangles,[1,1,1],s.image,s.image,0,false,true,lipRoll>0);
-      actor.mask(1);
-      actor.draw(cavity,[.20,.065,.075]);
-      actor.mask(2);
-      const gap=aperture;
-      if(gap>0){
-        const projectOral=p=>{
-          const point=p.map((v,k)=>v*mouthWidth+mouthOrigin[k]);
-          const v=pos(uv(point,s));v[2]=rotate(p,s.r)[2]*.55;return v;
-        };
-        actor.clearDepth();
-        drawLining(actor,surface,displayed,mouthOrigin,mouthWidth,projectOral,portraitJaw);
-        // Compensate for the highlight lost when filtering a thin tooth edge
-        // down to portrait resolution. Preserve shadow when enamel is absent.
-        const portraitLight=exposure?[
-          Math.min(1.28,exposure[0]*(1+.24*openWeight*exposure[2])),
-          Math.min(1.33,Math.max(exposure[1],1.16*openWeight)*(1+.08*exposure[3]))
-        ]:null;
-        actor.oral(projectOral,portraitJaw,tongue,1,false,false,false,false,portraitLight,demoLight);
-      }
-      actor.mask(0);
-      if(gap>0)actor.matchAperture(surface,lipEdgeSpread(s)*(1-.18*Math.max(exposure?.[2]||0,exposure?.[3]||0)));
-      // Measure the visible gap perpendicular to the projected mouth, including head roll.
-      const dx=(surface[N/2*7]-surface[0])*actorCanvas.width*.5;
-      const dy=(surface[N/2*7+1]-surface[1])*actorCanvas.height*.5;
-      const lx=(surface[3*N/4*7]-surface[N/4*7])*actorCanvas.width*.5;
-      const ly=(surface[3*N/4*7+1]-surface[N/4*7+1])*actorCanvas.height*.5;
-      const span=Math.hypot(dx,dy);
-      return Math.abs(dx*ly-dy*lx)>Math.max(span,span*span*.035);
+      return compose(s,rig);
     }
   };
 }

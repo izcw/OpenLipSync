@@ -41,7 +41,7 @@ fs.mkdirSync(out,{recursive:true});
       await page.reload();
       await ready('已就绪');
     }
-    await page.locator('#wire').uncheck();await page.locator('#follow').uncheck();
+    await page.locator('#wire').uncheck();await page.locator('#follow').selectOption('none');
     const contact=await page.evaluate(async()=>{
       const {closedContour}=await import('./render.js');
       const track=await (await fetch('/data/demo/track.json')).json();
@@ -340,7 +340,7 @@ fs.mkdirSync(out,{recursive:true});
       // Capture the real reference player, mesh and composited canvas at the
       // same presentation timestamps, with the mouth centred in each crop.
       await page.locator('#followVideo').click();
-      await page.locator('#follow').check();await page.locator('#tongueGrid').uncheck();
+      await page.locator('#follow').selectOption('actor');await page.locator('#tongueGrid').uncheck();
       const sheet=await page.evaluate(async()=>{
         const get=id=>document.getElementById(id);
         const [source,action]=await Promise.all(['demo','action'].map(async id=>(await fetch('/data/'+id+'/track.json')).json()));
@@ -375,7 +375,7 @@ fs.mkdirSync(out,{recursive:true});
         return c.toDataURL('image/png').split(',')[1];
       });
       fs.writeFileSync(path.join(out,'参考视频-网格-合成同帧.png'),Buffer.from(sheet,'base64'));
-      await page.locator('#tongueGrid').check();await page.locator('#follow').uncheck();
+      await page.locator('#tongueGrid').check();await page.locator('#follow').selectOption('none');
       await page.locator('#ref').evaluate(v=>{v.currentTime=0;});
     }
     await page.locator('#full').click();assert.ok(await page.evaluate(()=>!!document.fullscreenElement));
@@ -395,7 +395,7 @@ fs.mkdirSync(out,{recursive:true});
       await page.mouse.move(box.x+24,box.y+box.height*.55);await page.mouse.down();
       await page.mouse.move(box.x+24+pixels,box.y+box.height*.55+vertical);await page.mouse.up();
     };
-    await page.locator('#follow').uncheck();
+    await page.locator('#follow').selectOption('none');
     await page.locator('#ref').evaluate(async v=>{
       const shown=new Promise(r=>v.requestVideoFrameCallback(r));
       v.currentTime=1.001;await shown;
@@ -651,7 +651,7 @@ fs.mkdirSync(out,{recursive:true});
     await page.locator('#phase').evaluate(el=>{el.value=32;el.dispatchEvent(new Event('input'));});
     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
     assert.ok(!(await mesh.screenshot()).equals(frontTongue),'Front and retroflex views should differ');
-    await page.locator('#cutaway').uncheck();await page.locator('#follow').check();
+    await page.locator('#cutaway').uncheck();await page.locator('#follow').selectOption('actor');
     await page.locator('#reset').click();await page.locator('#wire').uncheck();
     await page.locator('#compare').click();
     assert.equal(await page.locator('#comparison video').count(),6);
@@ -678,7 +678,7 @@ fs.mkdirSync(out,{recursive:true});
       await ready('原声舌位已对齐');
       // Inspect the persisted video drive itself without engaging a teaching card.
       await page.locator('#cutaway').check();await page.locator('#sectioned').check();
-      await page.locator('#follow').uncheck();await page.locator('#reset').click();await orbit(119);
+      await page.locator('#follow').selectOption('none');await page.locator('#reset').click();await orbit(119);
       const samples=await page.evaluate(async()=>{
         const video=document.querySelector('#ref'),url=new URL('track.json',video.src);
         const motion=await (await fetch(url)).json();

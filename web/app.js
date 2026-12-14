@@ -1,5 +1,5 @@
-import {stage,topology,enamelExposure} from './render.js?v=1214.16';
-import {startStream} from './stream.js?v=1214.16';
+import {stage,topology,enamelExposure} from './render.js?v=1214.18';
+import {startStream} from './stream.js?v=1214.18';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
 let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
@@ -77,12 +77,18 @@ function remember(key,map){
 }
 function refreshActions(){
   const list=$('referenceList');
-  list.replaceChildren(new Option('已上传动作',''),...[...actions].map(([id,a])=>new Option(a.name,id)));
-  list.hidden=!actions.size;list.value=actions.has(referenceId)?referenceId:'';
+  const presets={demo:'demo',star:'xingyun',presenter:$('presenter').dataset.source};
+  const uploaded=!!referenceId&&!Object.values(presets).includes(referenceId);
+  for(const [button,id] of Object.entries(presets))$(button).setAttribute('aria-pressed',String(!!id&&id===referenceId));
+  $('upload').parentElement.classList.toggle('current',uploaded);
+  list.classList.toggle('current',uploaded);
+  list.replaceChildren(new Option('已上传动作',''),...[...actions].filter(([id])=>!Object.values(presets).includes(id)).map(([id,a])=>new Option(a.name,id)));
+  list.hidden=list.options.length<2;list.value=uploaded?referenceId:'';
 }
 $('referenceList').onchange=e=>{
   const id=e.target.value;
-  if(id)operation('切换动作…',()=>setReference(id,actions.get(id).name).finally(refreshActions));
+  if(!id)return refreshActions();
+  operation('切换动作…',()=>setReference(id,actions.get(id).name).finally(refreshActions));
 };
 $('personList').onchange=e=>{
   const id=e.target.value;
@@ -132,7 +138,7 @@ async function character(id,details){
     if(loaded[0].nasalSurface)loaded[0].nasalSurface.profile={
       step:2/29,baseBehindLip:1/29,relief:[0,3,6,7,7,6,4,3,1,0,0].map(px=>px/29)
     };
-    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.16',import.meta.url);
+    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.18',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
   profile=loaded;profileId=id;localStorage.setItem('rigProfile',id);dirty=true;
@@ -203,7 +209,7 @@ $('photos').onchange=e=>{
 $('demo').onclick=()=>operation('载入示例…',()=>setReference('demo','阿央 · 有声参考样片'));
 json('/api/presenter-reference').then(sample=>{
   if(!sample.reference)return;
-  $('presenter').hidden=false;
+  $('presenter').hidden=false;$('presenter').dataset.source=sample.reference;refreshActions();
   $('presenter').onclick=()=>operation('载入主持人说话样本…',()=>setReference(sample.reference,'董卿 · 央视访谈近景'));
 }).catch(e=>message(e.message,true));
 $('alignTongue').onclick=()=>operation('正在对齐原声与所选语言的舌位…',async()=>{
@@ -260,10 +266,19 @@ $('live').onclick=async()=>{
   }catch(e){if(e.name!=='AbortError'&&(!active||media===active.clock)){resetMetrics();message(e.message,true);}}
   finally{busy=false;}
 };
-$('reset').onclick=()=>scene.reset();$('follow').onchange=()=>dirty=true;
+$('reset').onclick=()=>scene.reset();
+const followMode=$('follow');
+try{
+  const mode=localStorage.getItem('rigHeadPose');
+  if(['none','reference','actor'].includes(mode))followMode.value=mode;
+}catch{}
+followMode.onchange=()=>{
+  try{localStorage.setItem('rigHeadPose',followMode.value)}catch{}
+  dirty=true;
+};
 const examples=new Map(), phoneGroups=new Map();
 const voice=$('demoVoice');
-import {prepareDemo,articulate} from './demo.js?v=1214.16';
+import {prepareDemo,articulate} from './demo.js?v=1214.18';
 const slow=$('slowDemo');
 slow.onchange=()=>{
   voice.playbackRate=slow.checked?.65:1;
@@ -501,12 +516,14 @@ function update(now=0){
     const f=videoFrame?sourceFrame:interpolate(sourceFrame,track.frames[i+1],frac);
     const demo=inspectedGesture(now);
     const silent=speech&&f?.p.every((point,j)=>point.every((v,k)=>Math.abs(v-track.neutral[j][k])<1e-6));
-    const visibleOpening=scene.draw(f,track.neutral,profile,$('follow').checked,target,$('cutaway').checked,$('wire').checked,
+    const referencePose=videoFrame?f:reference?.frames[lastFrame(reference.times,(referencePTS??ref.currentTime)*1000+.5)];
+    const viewRotation=followMode.value==='actor'?(target||profile[0]).r:
+      followMode.value==='reference'?referencePose?.r:null;
+    const visibleOpening=scene.draw(f,track.neutral,profile,viewRotation,target,$('cutaway').checked,$('wire').checked,
       demo.tongue,$('skin').checked,$('sectioned').checked,demo.lips,
       resting||silent,$('tissues').checked,$('tongueGrid').checked,videoFrame,language,
       videoFrame&&!resting&&!ref.seeking?enamelExposure(ref,f):null);
     if(closeup){
-      const referencePose=videoFrame?f:reference?.frames[lastFrame(reference.times,(referencePTS??ref.currentTime)*1000+.5)];
       focusMouth(zoomPanels[0],referencePose,ref.videoWidth,ref.videoHeight);
       const actorPose=target||profile[0];
       focusMouth(zoomPanels[1],actorPose,actorPose.width,actorPose.height);
@@ -530,9 +547,9 @@ function update(now=0){
     previous=i;dirty=false;
     if(media.paused||now-lastStats>250){
     lastStats=now;
-    const actorRotation=(target||profile[0]).r;
+    const actorRotation=viewRotation;
     const stats=[['有效跟踪',(track.coverage*100).toFixed(1)+'%'],['当前帧',(i+1)+' / '+track.frames.length],
-      ['唇面 / 口腔顶点',topology.vertices+' / '+topology.oralVertices],['合成人物偏航',actorRotation?(Math.atan2(actorRotation[2],actorRotation[8])*180/Math.PI).toFixed(1)+'°':'跟踪丢失']];
+      ['唇面 / 口腔顶点',topology.vertices+' / '+topology.oralVertices],['网格跟随偏航',followMode.value==='none'?'不跟随':actorRotation?(Math.atan2(actorRotation[2],actorRotation[8])*180/Math.PI).toFixed(1)+'°':'跟踪丢失']];
     $('stats').replaceChildren(...stats.flatMap(([k,v])=>{const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=v;return [dt,dd];}));
     }
   }

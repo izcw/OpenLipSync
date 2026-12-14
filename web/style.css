@@ -99,3 +99,12 @@ dialog::backdrop{background:#08232d88;backdrop-filter:blur(4px)}
 #lightbox img{display:block;max-width:78vw;max-height:72vh}
 #lightbox form{text-align:right}
 @media(max-width:760px){#assetCards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+article .view-options{grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:5px;padding:8px;margin:0;background:#fff}
+article .view-card{grid-template-columns:16px minmax(0,1fr) 12px;min-height:32px;gap:4px;padding:4px 6px;font-size:12px}
+article .view-card svg{width:16px;height:16px}
+article #tissueKey{margin:0;padding:6px 10px;background:white;color:var(--ink);font-size:12px}
+.library button[aria-pressed=true],.library .current{background:#006b60;color:white;border-color:#006b60;border-style:solid;font-weight:600}
+.library select.current option{color:var(--ink);background:white}
+@media(max-width:620px){.panels{grid-template-columns:minmax(0,1fr)}}
+.pose-mode{display:grid;gap:6px;margin-top:12px;color:var(--ink);font-size:13px}
+.pose-mode select{padding:8px;border-radius:7px;background:white;border:1px solid #aac9c4;color:#07594e;font:inherit;width:100%}
