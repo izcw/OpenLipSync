@@ -8,7 +8,8 @@ const assert=require('node:assert/strict');
     p.on('pageerror',e=>errors.push(e.message));
     await p.goto('http://127.0.0.1:18779');
     await p.waitForFunction(()=>document.querySelector('#state').textContent.includes('就绪'));
-    for(const key of ['longStar','longEn','longZh','longYue','broadcastHK','broadcastHai','broadcastPan']){
+    for(const key of ['zhStudio','zhFestival','hkStudio','enStudio','longStar','longEn','longZh','longYue','broadcastHK','broadcastHai','broadcastPan']){
+      if(key==='longStar')await p.locator('#otherClips summary').click();
       await p.click('#'+key);
       await p.waitForFunction(k=>document.getElementById(k).ariaPressed==='true'&&document.querySelector('#ref').readyState>=2,key);
       await p.click('#play');

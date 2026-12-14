@@ -106,3 +106,7 @@ article .view-card svg{width:16px;height:16px}
 @media(max-width:620px){.panels{grid-template-columns:minmax(0,1fr)}}
 .pose-mode{display:grid;gap:6px;margin-top:12px;color:var(--ink);font-size:13px}
 .pose-mode select{padding:8px;border-radius:7px;background:white;border:1px solid #aac9c4;color:#07594e;font:inherit;width:100%}
+
+#otherClips{flex-basis:100%;padding:0}
+#otherClips summary{cursor:pointer;color:#14675e;padding:6px 2px}
+#otherClips .library{padding:6px 0 0}

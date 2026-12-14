@@ -1,5 +1,5 @@
-import {stage,topology,enamelExposure,captureShare} from './render.js?v=1214.23';
-import {startStream} from './stream.js?v=1214.23';
+import {stage,topology,enamelExposure,captureShare} from './render.js?v=1214.24';
+import {startStream} from './stream.js?v=1214.24';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
 let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
@@ -66,6 +66,10 @@ function lastFrame(times,t){
 const people=new Map([['ayang',{name:'阿央',labels:'自然闭口 自然微张 AH-啊 EE-衣 OO-乌 OH-哦 F-唇齿 M-闭合 S-咝音露齿 L-舌尖上抬'.split(' ')}]]);
 const actions=new Map();
 const longClips={
+  zhStudio:['b755025252840bf4453ec281fcc3f22a','普通话 · 央视郑丽 · 主播说联播 · 01:30'],
+  zhFestival:['31e063ce61f04570df4655469cda04e3','普通话 · 央视郑丽 · 主播说联播 · 国庆 · 01:55'],
+  hkStudio:['9fb44add38366175eeed519ed9d52c8a','粤语 · 香港政府新闻网 · 女性发言合辑 · 01:02'],
+  enStudio:['8abb53191f30c1fff53f0157bf59da76','美式英语 · VOA English in a Minute · 女主持合辑 · 01:16'],
   longStar:['ad7d1f22af0cd7bc33568c9b46aacf9b','星云 · 金融理财专家 · 两轮问答 · 无声 01:12'],
   broadcastHK:['4208228b60636b0d12cee4afc6151b36','香港政府新闻网 · 粤语发言 · 00:37'],
   broadcastHai:['302cfe1a8d7c3f7687f64f4f89d211f1','新闻联播 · 海霞 · 含听播停顿 · 无声 01:03'],
@@ -98,6 +102,7 @@ function refreshActions(){
   const presets={demo:'demo',star:'xingyun',presenter:$('presenter').dataset.source,...Object.fromEntries(Object.entries(longClips).map(([key,[id]])=>[key,id]))};
   const uploaded=!!referenceId&&!Object.values(presets).includes(referenceId);
   for(const [button,id] of Object.entries(presets))$(button).setAttribute('aria-pressed',String(!!id&&id===referenceId));
+  if($('otherClips').querySelector('[aria-pressed=true]'))$('otherClips').open=true;
   $('upload').parentElement.classList.toggle('current',uploaded);
   list.classList.toggle('current',uploaded);
   list.replaceChildren(new Option('已上传动作',''),...[...actions].filter(([id])=>!Object.values(presets).includes(id)).map(([id,a])=>new Option(a.name,id)));
@@ -156,7 +161,7 @@ async function character(id,details){
     if(loaded[0].nasalSurface)loaded[0].nasalSurface.profile={
       step:2/29,baseBehindLip:1/29,relief:[0,3,6,7,7,6,4,3,1,0,0].map(px=>px/29)
     };
-    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.23',import.meta.url);
+    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.24',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
   profile=loaded;profileId=id;localStorage.setItem('rigProfile',id);dirty=true;
@@ -306,7 +311,7 @@ followMode.onchange=()=>{
 };
 const examples=new Map(), phoneGroups=new Map();
 const voice=$('demoVoice');
-import {prepareDemo,articulate} from './demo.js?v=1214.23';
+import {prepareDemo,articulate} from './demo.js?v=1214.24';
 const slow=$('slowDemo');
 slow.onchange=()=>{
   voice.playbackRate=slow.checked?.65:1;
