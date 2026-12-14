@@ -119,10 +119,12 @@ surface(18,20,(u,v)=>posterior(0,v,u),cutTissue,wallWeight,1,2);
 // The uvula grows out of the posterior midline of the soft palate.
 // Share the same longitudinal profile with its sagittal cut face.
 function uvularProfile(v){
-  const z=1.165+.014*smooth(v);
-  const y=tongueCeiling(0,1.165)-.015+.137*v;
-  const radius=.058*(1-.70*smooth(Math.min(1,v/.57))+.16*Math.exp(-(((v-.76)/.21)**2)))*
-    Math.sqrt(Math.max(0,1-v**8));
+  const z=1.165+.019*smooth(v);
+  const y=tongueCeiling(0,1.165)-.021+.151*v;
+  // A broad palatal attachment flows into a fleshy, rounded free end.
+  const base=.052*Math.exp(-((v/.29)**2));
+  const bulb=.029+.006*smooth(v);
+  const radius=(base+bulb)*Math.sqrt(Math.max(0,1-v**6));
   return {z,y,radius};
 }
 surface(32,28,(u,v)=>{
@@ -471,10 +473,11 @@ export const tongueMotionGLSL=`
   }
   vec2 tongueAxis(float z,float angle,vec4 g){
     float tip=1.-smoothstep(.27,.65,z);
-    float intoBlade=smoothstep(.255,.51,z),intoBody=smoothstep(.52,.80,z);
+    float intoBlade=smoothstep(.24,.61,z),intoBody=smoothstep(.48,.84,z);
     float support=(1.-smoothstep(.77,1.12,z));
     float apex=g.x+.21*g.y*(1.-g.x);
-    float lift=mix(mix(apex,g.y,intoBlade),.73*g.z,intoBody)*support;
+    float blade=max(g.y,.36*apex);
+    float lift=mix(mix(apex,blade,intoBlade),.73*g.z,intoBody)*support;
     float mobile=1.-smoothstep(.67,1.14,z);
     vec2 axis=hinge(vec2(.075,z),angle*mobile);
     float dorsum=.04+.065*smoothstep(.29,.59,z);
@@ -486,7 +489,13 @@ export const tongueMotionGLSL=`
   vec3 bendTongue(vec3 rest,float angle,vec4 gesture,out vec2 direction){
     vec4 g=vec4(clamp((gesture.xyz-vec3(.08,.12,.13))/vec3(.92,.88,.87),0.,1.),gesture.w);
     vec2 axis=tongueAxis(rest.z,angle,g);
-    direction=normalize(tongueAxis(rest.z+.003,angle,g)-tongueAxis(rest.z-.003,angle,g));
+    // Average the tangent over adjacent sections so the blade cannot
+    // pivot abruptly at the end of the tip gesture.
+    direction=normalize(tongueAxis(rest.z+.066,angle,g)-tongueAxis(rest.z-.066,angle,g));
+    // A raised blade compresses the underside. Limit cross-section
+    // rotation there so adjacent slices stay in longitudinal order.
+    float rotation=mix(.52,.15,g.y);
+    direction=normalize(vec2(rotation*direction.x,direction.y));
     // Rotate each cross-section with the bent centreline, preserving its
     // thickness. Lateral release is distributed over the front half.
     vec2 yz=axis+(rest.y-.075)*vec2(direction.y,-direction.x);

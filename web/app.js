@@ -1,4 +1,4 @@
-import {stage,topology,enamelExposure} from './render.js';
+import {stage,topology,enamelExposure} from './render.js?v=1214.2';
 import {startStream} from './stream.js';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
