@@ -60,6 +60,11 @@ for(const rings of [Array.from({length:LIP+1},(_,j)=>j),innerWall]){
   }
 }
 const cavity=[];
+// End the exposed lip where its material has fully faded into the lining.
+const returnSteps=Math.ceil(.4*(BACK+1));
+const throatRing=innerWall[innerWall.length-1-returnSteps];
+const lipReturn=backShell.slice(-returnSteps*N*6);
+const innerOpening=[];
 const lipSurface=triangles.slice(0,LIP*N*6);
 // Registered contours of the generated 1536 × 1024 albedo, left to right.
 // Each lip samples its own side of the closed seam as the aperture opens.
@@ -108,6 +113,7 @@ for(let i=0;i<N/2;i++){
   const a=i,b=i+1,c=(N-i)%N,d=N-i-1;
   cavity.push(a,b,c,c,b,d);
 }
+for(const index of cavity)innerOpening.push(throatRing*N+index);
 function lipAxes(points){
   const span=diff(points[10],points[0]),size=len(span);
   if(size<1e-5)return null;
@@ -404,7 +410,7 @@ function webgl(canvas) {
     mask(mode){
       if(mode===0){gl.disable(gl.STENCIL_TEST);return;}
       gl.enable(gl.STENCIL_TEST);gl.stencilFunc(mode===1?gl.ALWAYS:gl.EQUAL,1,255);
-      gl.stencilOp(gl.KEEP,gl.KEEP,mode===1?gl.REPLACE:gl.KEEP);
+      gl.stencilOp(gl.KEEP,gl.KEEP,mode===1?gl.REPLACE:mode===3?gl.ZERO:gl.KEEP);
     },
     clear(color,source=null){
       uploadedVideo=null;bind();
@@ -708,6 +714,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
     // narrow behind the commissures before joining the buccal mucosa.
     const center=project([0,0,0]);
     const axes=[[1,0,0],[0,1,0],[0,0,1]].map(p=>diff(project(p),center));
+    const attachment=renderer===mesh?throatRing*N:0;
     for(let i=0;i<N;i++){
       const [x,y]=liningArc[i],edge=diff(curve(lips,i,20),origin).map(v=>v/span);
       for(let j=0;j<=liningSteps;j++){
@@ -717,13 +724,22 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         const lz=edge[2]+z;
         const k=(j*N+i)*7;
         // Attach the vestibule partway around the rounded inner lip.
-        const attachment=renderer===mesh?(LAYERS+BACK-7)*N:0;
         for(let d=0;d<3;d++){
           const attach=j===0&&(attachment||d<2);
           lining[k+d]=attach?boundary[(attachment+i)*7+d]:
             center[d]+axes[0][d]*lx+axes[1][d]*ly+axes[2][d]*lz;
         }
         lining[k+6]=tone;
+      }
+      // The first nominal depth can lie in front of a pursed lip. Ease
+      // from the shared ring into the cheek instead of folding back on it.
+      if(attachment){
+        const start=i*7, stride=N*7;
+        for(let d=0;d<3;d++){
+          const a=lining[start+d],b=lining[start+2*stride+d];
+          const tangent=a-boundary[(attachment+N+i)*7+d];
+          lining[start+stride+d]=.6*a+.4*b+1.5*tangent;
+        }
       }
     }
     renderer.depth(true);renderer.vertices(lining);
@@ -878,7 +894,8 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         mesh.draw(specimenBands[2],[.59,.34,.35]);
         mesh.vertices(view);mesh.depth(true);mesh.offset(wire);
         const lipImage=identity.meshLipImage;
-        mesh.draw(backShell,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
+        const wall=visibleInterior?lipReturn:backShell;
+        mesh.draw(wall,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
         mesh.draw(lipSurface,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
         if(showSkin)mesh.draw(skinSurface,[1,1,1],identity.image);
         mesh.offset(false);
@@ -890,14 +907,17 @@ export function stage(meshCanvas,actorCanvas,invalidate){
           mesh.draw(lines,[.25,.68,.67],null,null,0,true);
           mesh.draw(nodes,[.75,1,.91],null,null,0,false,false,false,2.6);
         }
-        mesh.mask(1);mesh.depthWrite(false);mesh.colorWrite(false);mesh.draw(cavity,[0,0,0]);
+        mesh.mask(1);mesh.depthWrite(false);mesh.colorWrite(false);mesh.draw(innerOpening,[0,0,0]);
+        // The inner aperture can extend beyond the visible seam at a
+        // pursed corner. Exclude the visible vermilion samples.
+        mesh.mask(3);mesh.draw(lipSurface,[0,0,0]);
         mesh.colorWrite(true);mesh.depthWrite(true);mesh.mask(2);
         if(visibleInterior){
           // The stencil already excludes the side and the solid back face.
           // Draw the oral contents inside this visible anterior opening.
           mesh.clearDepth();
           // Keep the rounded return of the lip in front of the vestibule.
-          mesh.draw(backShell,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
+          mesh.draw(wall,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
           drawLining(mesh,view,meshLips,mouthOrigin,mouthWidth,p=>projectMesh(p.map((v,k)=>v+origin[k])),inspectionGap);
         }
       }
