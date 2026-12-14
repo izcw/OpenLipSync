@@ -1,5 +1,5 @@
-import {stage,topology,enamelExposure} from './render.js?v=1214.21';
-import {startStream} from './stream.js?v=1214.21';
+import {stage,topology,enamelExposure} from './render.js?v=1214.22';
+import {startStream} from './stream.js?v=1214.22';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
 let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
@@ -151,7 +151,7 @@ async function character(id,details){
     if(loaded[0].nasalSurface)loaded[0].nasalSurface.profile={
       step:2/29,baseBehindLip:1/29,relief:[0,3,6,7,7,6,4,3,1,0,0].map(px=>px/29)
     };
-    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.21',import.meta.url);
+    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.22',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
   profile=loaded;profileId=id;localStorage.setItem('rigProfile',id);dirty=true;
@@ -291,7 +291,7 @@ followMode.onchange=()=>{
 };
 const examples=new Map(), phoneGroups=new Map();
 const voice=$('demoVoice');
-import {prepareDemo,articulate} from './demo.js?v=1214.21';
+import {prepareDemo,articulate} from './demo.js?v=1214.22';
 const slow=$('slowDemo');
 slow.onchange=()=>{
   voice.playbackRate=slow.checked?.65:1;
@@ -396,7 +396,7 @@ function syncViewCards(){
   $('tissues').closest('label').title=(anatomy?'':'打开口腔解剖后可查看。')+'红色为颊肌，浅黄色为面神经颊支的示意走向。';
   dirty=true;
 }
-const viewIds=['cutaway','wire','skin','sectioned','tongueGrid','tissues'];
+const viewIds=['trace','cutaway','wire','skin','sectioned','tongueGrid','tissues'];
 const viewKey='mouthRig.view.v1';
 let savedView;
 try{savedView=JSON.parse(localStorage.getItem(viewKey));}catch{}
@@ -408,7 +408,7 @@ for(const id of viewIds){
   };
 }
 syncViewCards();
-$('trace').onchange=()=>dirty=true;
+
 const zoomPanels=[ref.parentElement,$('result').parentElement];
 let closeup=false;
 $('closeup').onclick=()=>{

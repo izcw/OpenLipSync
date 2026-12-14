@@ -992,7 +992,10 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         const stretch=clip((spread-1)/.14,0,1),compress=clip(purse/.12,0,1);
         const lift=.13*stretch+.035*labiodental;
         demoMuscle=[lift,lift,0,0,.10*stretch,.10*stretch,0,0,.24*compress,.19*compress];
-        const upperTravel=openingShare(inspectLips,demoMuscle,inspectTongue||[]);
+        // Open vowels lower the bottom rim more as the tongue blade releases.
+        const release=smoothStep(clip((gap-.10)/.15,0,1))*(1-clip(purse/.115,0,1));
+        const upperTravel=openingShare(inspectLips,demoMuscle,inspectTongue||[])
+          -.046*release*(1-labiodental);
         const sealed=closedContour(base.p);
         const rounded=clip(purse/.115,0,1);
         meshLips=sealed.map((p,i)=>{
@@ -1043,17 +1046,21 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       // Project the moving lower edge along the screen-space lip normal.
       // Weak reference highlights are common at portrait resolution.
       const jawFor=(lips,gap,travel)=>{
-        if(inspectLips||gap<=.055)return travel;
+        if(gap<=.055)return travel;
         const span=rotate(diff(base.p[10],base.p[0]),s.r);
         const length=Math.max(.001,Math.hypot(span[0],span[1]));
         const normal=s.r.slice(3,6).map((v,k)=>(v*span[0]-s.r[k]*span[1])/length);
         const frontal=smoothStep(clip((Math.abs(s.r[8])-.67)/.29,0,1));
         const signal=exposure?.[3]||0;
         const reveal=frontal*(1-.87*Math.max(0,rounding))*(1-smoothStep(clip((gap-.32)/.18,0,1)));
-        const weight=smoothStep(clip((gap-.055)/.082,0,1))*(signal+(1-signal)*reveal);
+        const freeLip=inspectLips?1-inspectLips[3]:1;
+        const weight=smoothStep(clip((gap-.055)/.082,0,1))*(signal+(1-signal)*reveal)*freeLip;
         const edge=dot(diff(lips[35],mouthOrigin),normal)/mouthWidth;
-        const target=edge-Math.min(.053,gap*(.166+.035*signal));
-        let lo=.04,hi=travel;
+        // Leave the incisal edge above the projected lower wet line.
+        // Do not widen a narrow consonant or force teeth through rounded lips.
+        const band=inspectLips ? .20+.035*smoothStep(clip((gap-.13)/.14,0,1)) : .166+.035*signal;
+        const target=edge-Math.min(.060,gap*band);
+        let lo=Math.min(.04,travel),hi=travel;
         for(let i=0;i<9;i++){
           const mid=(lo+hi)*.5,[y,z]=incisalMidpoint(mid);
           const projected=(2*y-upperIncisalEdge[1])*normal[1]+(2*z-upperIncisalEdge[2])*normal[2];
@@ -1062,7 +1069,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         }
         return travel+(hi-travel)*weight;
       };
-      let inspectionGap=jawFor(meshLips,meshGap,meshGap*jawTravel);
+      let inspectionGap=meshGap*jawTravel;
       if(inspectLips){
         const clearance=inspectLips[4]??meshGap*.62;
         let lo=0,hi=.48;
@@ -1073,6 +1080,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         }
         inspectionGap=resting&&clearance===0?0:hi;
       }
+      inspectionGap=jawFor(meshLips,meshGap,inspectionGap);
       const contactAt=gap=>{
         const angle=Math.atan(gap/.68);
         return {origin:mouthOrigin,sin:Math.sin(angle),cos:Math.cos(angle)};
