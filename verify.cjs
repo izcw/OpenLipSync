@@ -265,11 +265,17 @@ fs.mkdirSync(out,{recursive:true});
           const oralDraws=cs.map(el=>{
             const ctx=el.getContext('webgl'),draw=ctx.drawElements.bind(ctx);
             const count={geometry:0};
+            const apertureBuffers=new Set();
             ctx.drawElements=(...args)=>{
               if(ctx.isEnabled(ctx.STENCIL_TEST)){
                 const program=ctx.getParameter(ctx.CURRENT_PROGRAM);
                 const texture=ctx.getUniformLocation(program,'textured');
-                if(texture&&ctx.getUniform(program,texture)>.5)throw Error('口腔出现纹理绘制');
+                // The curved lip return also defines the aperture. Only
+                // its previously observed index buffer may carry lip color.
+                const indices=ctx.getParameter(ctx.ELEMENT_ARRAY_BUFFER_BINDING);
+                if(ctx.getParameter(ctx.STENCIL_FUNC)===ctx.ALWAYS)apertureBuffers.add(indices);
+                const lipReturn=el===c&&apertureBuffers.has(indices)&&args[1]===11*288*6;
+                if(texture&&ctx.getUniform(program,texture)>.5&&!lipReturn)throw Error('口腔出现纹理绘制');
                 if(ctx.getUniformLocation(program,'projection'))count.geometry++;
               }
               draw(...args);

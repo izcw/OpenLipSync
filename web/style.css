@@ -1,7 +1,7 @@
 :root {
   color-scheme: light;
-  --ink:#192c32; --muted:#536872; --line:#d3dedf; --accent:#006b66;
-  --soft:#e4f3ee; --dark:#10282e; --paper:#f1f4f3;
+  --ink:#142e36; --muted:#51666e; --line:#d6e1e2; --accent:#006c62;
+  --soft:#def5ed; --dark:#102d36; --paper:#eff4f5;
   font:14px/1.5 "Instrument Sans","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
   color:var(--ink); background:var(--paper);
 }
@@ -28,8 +28,9 @@ button[aria-pressed=true],#phoneGroups [aria-pressed=true]{background:var(--soft
 #state.error{color:#963623}#state.error::before{background:#c75534}
 .panels{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(6px,.8vw,14px)}
 article,.transport,.practice,.bench{border:1px solid var(--line);background:white;border-radius:12px;overflow:hidden}
-article{display:flex;flex-direction:column;min-width:0;box-shadow:0 2px 5px #163d4310}
-article h3{padding:0 13px;min-height:45px;background:#203b42;color:#f0f7f6;font-size:14px}
+article{display:flex;flex-direction:column;min-width:0;box-shadow:0 5px 16px #163d430b}
+article h3{padding:0 14px;min-height:45px;background:#fff;color:var(--ink);font-size:14px;border-bottom:1px solid var(--line)}
+article:has(.mesh) h3{color:#ecfaf8;border-color:#24464f}
 article:has(.mesh) h3{background:#10282e}article h3 button{padding:2px 9px;background:transparent;color:#d3e3e2;border-color:#567278;font-size:12px}article h3 button:hover{color:#123c36}
 .check{display:flex;align-items:center;gap:4px;font-size:12px;font-weight:400}.check input{margin:0}
 .viewport{overflow:hidden;position:relative;height:clamp(222px,39vh,500px);background:#e7edee}
@@ -39,8 +40,15 @@ article:has(.mesh) h3{background:#10282e}article h3 button{padding:2px 9px;backg
 article footer{color:var(--muted);font-size:12px;padding:10px 13px;flex:1}
 .mesh-tools{align-items:flex-start;flex-wrap:wrap}
 .preview-info{display:grid;align-content:start;gap:6px}#rates{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+#rates>div{padding:5px 7px;border-radius:6px;background:#f0f5f6}
+#rates>div:last-child{background:#e4f6ef;color:#166258}
 #rates dt{font-size:11px}#rates dd,#clock{font:600 13px/1.5 "IBM Plex Mono",Consolas,monospace;font-variant-numeric:tabular-nums}#rates dd{color:var(--ink)}
-.transport{display:flex;align-items:center;gap:12px;margin:12px 0;padding:11px 13px;background:#e5ecea}
+.transport{display:flex;align-items:center;gap:12px;margin:12px 0;padding:11px 13px;background:white}
+.transport input{cursor:pointer}#play{min-width:76px}
+.view-card:hover,#phoneCards button:hover{border-color:var(--accent);box-shadow:0 2px 6px #134e4610}
+#phoneCards button[aria-pressed=true]{background:var(--accent);color:white}
+#phoneCards button[aria-pressed=true] span{color:#d4fff6}
+@media(max-width:1250px){#rates{gap:2px}#rates>div{padding:4px 2px}#rates dd{font-size:12px}}
 .transport input{flex:1;min-width:45px}.transport output{white-space:nowrap}.transport button{white-space:nowrap}
 .primary,#play{background:var(--accent);color:white;border-color:var(--accent);font-weight:600}.primary:hover,#play:hover{background:#075851}
 .view-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(139px,1fr));gap:7px;margin:0 0 18px}

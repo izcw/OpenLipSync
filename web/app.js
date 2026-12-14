@@ -1,5 +1,5 @@
-import {stage,topology,enamelExposure} from './render.js?v=1214.5';
-import {startStream} from './stream.js';
+import {stage,topology,enamelExposure} from './render.js?v=1214.6';
+import {startStream} from './stream.js?v=1214.6';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
 let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
@@ -74,7 +74,7 @@ async function character(id){
     if(loaded[0].nasalSurface)loaded[0].nasalSurface.profile={
       step:2/29,baseBehindLip:1/29,relief:[0,3,6,7,7,6,4,3,1,0,0].map(px=>px/29)
     };
-    const lips=new Image();lips.src=new URL('./materials/ayang-lips.webp',import.meta.url);
+    const lips=new Image();lips.src=new URL('./materials/ayang-lips.webp?v=1214.6',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
   profile=loaded;profileId=id;localStorage.setItem('rigProfile',id);dirty=true;
@@ -85,6 +85,7 @@ async function setReference(id,label){
   stopDemo();
   if(liveClock){liveClock.pause();liveClock=null;}
   const data=await json('/data/'+id+'/track.json');audio.pause();ref.pause();
+  stabilizeCapture(data);
   reference=track=data;referenceId=id;speech=false;media=ref;
   $('transcript').value=data.transcript||'';
   referenceIdle=true;referencePTS=null;ref.src='/data/'+id+'/clip.mp4';ref.load();dirty=true;previous=-1;
@@ -93,6 +94,27 @@ async function setReference(id,label){
   const cues={asr:'按原声识别的普通话驱动舌位',transcript:'按校对台词驱动舌位',
     unavailable:'原声识别未完成，可填写台词对齐舌位','no-speech':'未识别到语音'};
   syncMode();message('视频轨迹已就绪 · '+(cues[data.tongueSource]||'无原声，舌位仅按口形估算'));
+}
+function stabilizeCapture(data){
+  // Only bridge a single missed detection with closely spaced neighbours.
+  // Filter isolated reversals in muscle signals without delaying the lips.
+  const {frames,times}=data;
+  data.frames=frames.map((frame,i)=>{
+    const a=frames[i-1],b=frames[i+1];
+    if(!a||!b||times[i+1]-times[i-1]>100)return frame;
+    const t=(times[i]-times[i-1])/(times[i+1]-times[i-1]);
+    if(!frame){
+      if(Math.abs(a.r[2]-b.r[2])>.12||Math.abs(a.scale/b.scale-1)>.1)return frame;
+      return interpolate(a,b,t);
+    }
+    const damp=(v,x,y)=>v+.55*(Math.max(Math.min(x,y),Math.min(Math.max(x,y),v))-v);
+    const result={...frame};
+    if(a.expression&&b.expression&&frame.expression)
+      result.expression=frame.expression.map((v,k)=>damp(v,a.expression[k],b.expression[k]));
+    if(a.tissue&&b.tissue&&frame.tissue)
+      result.tissue=frame.tissue.map((p,j)=>p.map((v,k)=>damp(v,a.tissue[j][k],b.tissue[j][k])));
+    return result;
+  });
 }
 function syncMode(){
   for(const [key,v] of baselines)v.controls=key==='xingyun'||referenceId!=='demo'||speech;
@@ -243,7 +265,13 @@ function inspectedGesture(now){
     if(Number($('phase').value)>=100)gestureStart=null;
   }
   const sample=Number($('phase').value)/100*(example.tongue.length-1),i=Math.floor(sample);
-  const interpolate=poses=>poses[i].map((v,k)=>v+(poses[Math.min(i+1,poses.length-1)][k]-v)*(sample-i));
+  const interpolate=poses=>poses[i].map((v,k)=>{
+    const next=poses[Math.min(i+1,poses.length-1)][k],t=sample-i;
+    const slope=(a,b)=>a*b>0?2*a*b/(a+b):0;
+    const left=slope(v-(poses[i-1]?.[k]??v),next-v);
+    const right=slope(next-v,(poses[i+2]?.[k]??next)-next);
+    return v+(next-v)*t*t*(3-2*t)+t*(1-t)*((1-t)*left-t*right);
+  });
   return {tongue:interpolate(example.tongue),lips:interpolate(example.lips)};
 }
 $('repeatGesture').onclick=()=>playExample(selected);
@@ -430,9 +458,11 @@ function update(now=0){
 update();
 switchLanguage($('zhTab'));
 operation('正在载入实验…',async()=>{
-  actionTrack=await json('/data/action/track.json');
-  action.src='/data/action/clip.mp4';action.loop=true;
-  try{await character(localStorage.getItem('rigProfile')||'ayang');}catch{await character('ayang');}
+  const actionReady=json('/data/action/track.json').then(data=>{
+    actionTrack=data;action.src='/data/action/clip.mp4';action.loop=true;
+  });
+  const person=character(localStorage.getItem('rigProfile')||'ayang').catch(()=>character('ayang'));
+  await Promise.all([actionReady,person]);
   try{const saved=JSON.parse(localStorage.getItem('rigReference'));await setReference(...saved);}
   catch{await setReference('demo','阿央 · 有声参考样片');}
 });

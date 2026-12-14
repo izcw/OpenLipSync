@@ -1,5 +1,5 @@
 // Two observed contours, with smooth interpolation between the measured anchors.
-import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.2';
+import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.6';
 const N=288, LIP=20, LAYERS=44, BACK=19;
 const totalRings=LAYERS+1+BACK;
 const mix = (a,b,t) => a.map((v,k)=>v+(b[k]-v)*t);
@@ -80,9 +80,9 @@ function lipStrip(ring,back){
   return back ? .32*(1-innerLipFade(ring)) : .32+.68*smoothStep(ring);
 }
 function lipMaterialUV(){
-  const seam=[453,470,470,464,460,467,462,460,462,460,448];
-  const upper=[453,390,329,272,207,235,205,261,323,389,448];
-  const lower=[453,582,665,719,758,774,761,727,676,597,448];
+  const seam=[446,474,488,484,483,493,485,481,483,471,443];
+  const upper=[446,432,397,352,321,350,320,350,394,427,443];
+  const lower=[446,537,612,680,726,746,730,682,620,533,443];
   const uv=new Float32Array(topology.vertices*3);
   for(let i=0;i<N;i++){
     const u=(1-Math.cos(2*Math.PI*i/N))/2,top=i<=N/2;
@@ -94,7 +94,7 @@ function lipMaterialUV(){
       const t=lipStrip(ring,j>LAYERS);
       const edge=at(top?upper:lower),y=at(seam);
       const offset=(j*N+i)*3;
-      uv[offset]=(148+1234*u)/1536;
+      uv[offset]=(112+1310*u)/1536;
       uv[offset+1]=(y+(edge-y)*(.025+.96*t))/1024;
       const fade=clip((1-t)/.42,0,1)*smoothStep(clip(t/.24,0,1));
       uv[offset+2]=fade*fade*(3-2*fade)*Math.sin(Math.PI*u)**.7;
@@ -357,7 +357,7 @@ function webgl(canvas) {
     if(blend>0.)c=mix(c,texture2D(texB,b).rgb,blend);
     if(lipWeight>.0){
       vec3 fine=texture2D(texB,b).rgb-texture2D(texB,b,3.).rgb;
-      c+=clamp(dot(fine,vec3(.299,.587,.114)),-.035,.035)*.55*lipWeight;
+      c+=clamp(dot(fine,vec3(.299,.587,.114)),-.032,.032)*.74*lipWeight;
     }
     if(pointSize>1.&&distance(gl_PointCoord,vec2(.5))>.5)discard;
     c*=mix(1.,tone,sculpt);
@@ -536,8 +536,15 @@ function rimSide(side,vertical){
 function nasalDepth(nose,x,y){
   const u=clip((x+1)*.5,0,1)*(nose.cols-1),v=clip(1+y/nose.top,0,1)*(nose.rows-1);
   const col=Math.min(Math.floor(u),nose.cols-2),row=Math.min(Math.floor(v),nose.rows-2);
-  const k=row*nose.cols+col,dx=u-col,dy=v-row,d=nose.depth;
-  return (1-dy)*(d[k]*(1-dx)+d[k+1]*dx)+dy*(d[k+nose.cols]*(1-dx)+d[k+nose.cols+1]*dx);
+  const k=row*nose.cols+col,dx=u-col,d=nose.depth;
+  // Interpolate the vertical profile with shared slopes across sample rows.
+  const dy=v-row;
+  const at=offset=>d[offset]*(1-dx)+d[offset+1]*dx;
+  const a=at(k),b=at(k+nose.cols);
+  const left=row>0?at(k-nose.cols):a;
+  const right=row+2<nose.rows?at(k+2*nose.cols):b;
+  const curve=.5*dy*(1-dy)*((1-dy)*(2*a-left-b)+dy*(2*b-a-right));
+  return a+(b-a)*dy+curve;
 }
 const noseBases=new WeakMap();
 function profileRelief(profile,height){
@@ -1015,7 +1022,10 @@ export function stage(meshCanvas,actorCanvas,invalidate){
           displayed[20-j]=dst[20-j].map((v,k)=>v-upAxis[k]*lowerThickness*roll);
           const change=Math.min(.20*gap,inset*mouthWidth*Math.sin(j*Math.PI/10));
           displayed[up]=dst[up].slice();displayed[down]=dst[down].slice();
-          displayed[up][1]+=.4*change;displayed[down][1]-=.6*change;
+          for(let k=0;k<3;k++){
+            displayed[up][k]+=.4*change*upAxis[k];
+            displayed[down][k]-=.6*change*upAxis[k];
+          }
         }
       }
       fillSurface(surface,displayed,s.p,p=>pos(uv(p,s)),native,tissue,expression,null,null,false,lipRoll,rounding,contactAt(aperture*1.18),LAYERS+1);

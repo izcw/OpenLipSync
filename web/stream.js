@@ -42,7 +42,10 @@ export async function startStream(text,reference,onNeutral,onBlock,language="zh-
           for(let i=0;i<pcm.length;i++)floats[i]=pcm[i]/32768;
           const last=segments.at(-1),prevEnd=last?last.at+last.duration:0;
           if(last&&prevEnd<context.currentTime)underruns++;
-          const at=Math.max(prevEnd,context.currentTime+(last?.012:.09));
+          // Preserve contiguous samples even when a packet arrives just
+          // before its deadline. Re-buffer only after a real underrun.
+          const lead=last?.045:Math.min(.045,Math.max(.022,context.baseLatency||0));
+          const at=last&&prevEnd>=context.currentTime?prevEnd:context.currentTime+lead;
           const source=context.createBufferSource();source.buffer=buffer;source.connect(context.destination);
           onBlock(item.start,item.frames,item.stepMs);
           poseCount+=item.frames.length;

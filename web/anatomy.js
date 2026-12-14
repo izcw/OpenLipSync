@@ -48,7 +48,7 @@ function plate(lower,side,along,outer){
   const extent=.48+.019*Math.sin(along*Math.PI)-.073*rear;
   const x=side*(extent+outer*.027);
   const h=archHollow(x,z), mid=1-side*side;
-  const rugae=.005*(1+Math.cos(65*z-5*side*side))*Math.exp(-((z-.37)**2)/.010)*mid;
+  const rugae=.0035*(1+Math.cos(65*z-5*side*side))*Math.exp(-((z-.37)**2)/.010)*mid*mid;
   const retromolar=Math.min(1,Math.max(0,(z-.9228611)/.30));
   const inner=lower?.218+.062*h+.038*retromolar:tongueCeiling(x,z)-rugae;
   // The anterior end lies inside the gingival ridge. Build thickness
@@ -245,12 +245,12 @@ function buildArch(lower){
         const thickness=index<2?.033-.018*h:index===2?.041:.061;
         const crownFace=radial*profile*thickness;
         const [x,z]=arch(dist,crownFace+.007*h+.004*(1-lateral*lateral)*Math.sin(Math.PI*h));
-        const relief=(index===2?.005:.0025)*(1-lateral*lateral);
+        const relief=(index===2?.004:.0018)*(1-lateral*lateral);
         const cusp=index>=3?.0065*Math.cos(2*Math.PI*lateral)*Math.cos(2.8*radial)*h**4:0;
         const y=edge+direction*(-((1-h)**1.26)*height+(relief-.0028*lateral*lateral)*h*h);
         return [x,y+direction*(extension*h+cusp),z-direction*.012*anterior*h];
       },(u,v)=>{
-        const warmth=(1-v)*.044;
+        const warmth=(1-v)*.039+.012*Math.abs(Math.cos(2*Math.PI*u))**4;
         return [.925-warmth,.899-1.15*warmth,.851-1.3*warmth];
       },Number(lower),side*direction);
       for(let k=crownStart;k<vertices.length;k+=11){
@@ -484,6 +484,8 @@ export const tongueMotionGLSL=`
     float roof=tongueRoof(vec3(0.,0.,z));
     axis.x+=lift*(roof+dorsum+.006-axis.x);
     axis.y+=tip*(.059*max(0.,-g.w)-.024*max(0.,g.w));
+    // Keep the root supported as jaw rotation shortens the projected span.
+    axis.y+=.012*smoothstep(.83,1.16,z)*smoothstep(.18,.70,angle);
     return axis;
   }
   vec3 bendTongue(vec3 rest,float angle,vec4 gesture,out vec2 direction){
@@ -494,7 +496,7 @@ export const tongueMotionGLSL=`
     direction=normalize(tongueAxis(rest.z+.066,angle,g)-tongueAxis(rest.z-.066,angle,g));
     // A raised blade compresses the underside. Limit cross-section
     // rotation there so adjacent slices stay in longitudinal order.
-    float rotation=mix(.52,.15,g.y);
+    float rotation=mix(.52,.15,max(g.y,.6*g.x))*(1.-.18*smoothstep(.64,.92,rest.z));
     direction=normalize(vec2(rotation*direction.x,direction.y));
     // Rotate each cross-section with the bent centreline, preserving its
     // thickness. Lateral release is distributed over the front half.
@@ -547,13 +549,13 @@ export function oralRenderer(gl){
       vec3 lamp=normalize(vec3(-.28,-.52,-.81));
       float enamel=smoothstep(.45,.65,pigment.g);
       float diffuse=max(dot(n,lamp),0.);
-      float light=.68+.30*diffuse+.07*max(-n.y,0.);
+      float light=.63+.34*diffuse+.08*max(-n.y,0.);
       float glaze=pow(max(dot(n,normalize(vec3(.30,-.75,-.68))),0.),12.)*.042;
       float sheen=pow(max(dot(n,normalize(lamp+vec3(0.,0.,-1.))),0.),20.);
       float ambient=mix(clamp(1.-.55*p.z,.48,1.),.94,inspection);
       // The lips occlude frontal light first at closure and the lower arch
       // sits in the lower lip's shadow. Keep the dissection evenly lit.
-      float apertureLight=mix(.13,.88,smoothstep(.025,.18,opening));
+      float apertureLight=mix(.17,.86,smoothstep(.02,.17,opening));
       ambient*=mix(apertureLight*(1.-.32*enamel*joint.x),1.,inspection);
       // Buccal enamel receives progressively less light behind the canines.
       float posterior=smoothstep(.18,.49,position.z)*smoothstep(.18,.37,abs(position.x));
