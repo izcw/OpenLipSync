@@ -420,6 +420,9 @@ function webgl(canvas) {
     offset(on){if(on){gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1,1);}else gl.disable(gl.POLYGON_OFFSET_FILL);},
     depth(on){if(on){gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);}else gl.disable(gl.DEPTH_TEST);},
     mask(mode){
+      // Only the camera-facing lip can exclude samples from the oral pass.
+      if(mode===3)gl.enable(gl.CULL_FACE);
+      else gl.disable(gl.CULL_FACE);
       if(mode===0){gl.disable(gl.STENCIL_TEST);return;}
       gl.enable(gl.STENCIL_TEST);gl.stencilFunc(mode===1?gl.ALWAYS:gl.EQUAL,1,255);
       gl.stencilOp(gl.KEEP,gl.KEEP,mode===1?gl.REPLACE:mode===3?gl.ZERO:gl.KEEP);
@@ -940,18 +943,18 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         mesh.mask(1);mesh.depthWrite(false);mesh.colorWrite(false);mesh.draw(innerOpening,[0,0,0]);
         mesh.draw(lipReturn,[0,0,0]);
         mesh.draw(cavity,[0,0,0]);
-        // The inner aperture can extend beyond the visible seam at a
-        // pursed corner. Exclude the visible vermilion samples.
         mesh.mask(3);mesh.draw(lipSurface,[0,0,0]);
-        mesh.colorWrite(true);mesh.depthWrite(true);mesh.mask(2);
+        mesh.depthWrite(true);mesh.mask(2);
         if(visibleInterior){
-          // The stencil already excludes the side and the solid back face.
-          // Draw the oral contents inside this visible anterior opening.
+          // Drop the specimen backing, then restore lip depth so teeth can
+          // occlude the far lip without showing through the near lip.
           mesh.clearDepth();
+          mesh.draw(lipSurface,[0,0,0]);
+          mesh.colorWrite(true);
           // Keep the rounded return of the lip in front of the vestibule.
           mesh.draw(wall,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
           drawLining(mesh,view,meshLips,mouthOrigin,mouthWidth,p=>projectMesh(p.map((v,k)=>v+origin[k])),inspectionGap);
-        }
+        }else mesh.colorWrite(true);
       }
       // Inspection uses the selected articulation even when the reference
       // video is paused on a completely different vowel.
