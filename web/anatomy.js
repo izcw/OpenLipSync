@@ -556,7 +556,7 @@ export function oralRenderer(gl){
       // The lips occlude frontal light first at closure and the lower arch
       // sits in the lower lip's shadow. Keep the dissection evenly lit.
       float apertureLight=mix(.17,.86,smoothstep(.02,.17,opening));
-      ambient*=mix(apertureLight*(1.-.32*enamel*joint.x),1.,inspection);
+      ambient*=mix(apertureLight*(1.-(.16+.29*smoothstep(.09,.34,abs(position.x)))*enamel*joint.x),1.,inspection);
       // Buccal enamel receives progressively less light behind the canines.
       float posterior=smoothstep(.18,.49,position.z)*smoothstep(.18,.37,abs(position.x));
       ambient*=1.-(1.-inspection)*enamel*posterior*mix(.58,.82,joint.x);
