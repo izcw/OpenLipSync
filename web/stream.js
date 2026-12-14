@@ -5,7 +5,12 @@ export async function startStream(text,reference,onNeutral,onBlock,language="zh-
   let ended=false,stopped=false,firstAudio=null,underruns=0,poseCount=0;
   const clock={
     get currentTime(){
-      const now=context.currentTime;
+      // Track samples at the output device, accounting for buffered audio.
+      // Cap extrapolation when the browser temporarily suspends its clock.
+      const stamp=context.getOutputTimestamp?.();
+      const now=stamp?.performanceTime>0&&context.state==='running'
+        ?Math.min(context.currentTime,stamp.contextTime+Math.max(0,performance.now()-stamp.performanceTime)/1000)
+        :context.currentTime;
       for(let i=segments.length-1;i>=0;i--){
         const s=segments[i];
         if(now>=s.at)return s.offset+Math.min(s.duration,now-s.at);

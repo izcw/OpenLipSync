@@ -46,8 +46,16 @@ export async function prepareDemo(language,key,demo){
       const gain=ease((i-start)/4)*ease((end-i)/6);
       return poses[a].map((v,k)=>neutral[k]+(v+(poses[b][k]-v)*(index-a)-neutral[k])*gain);
     });
+    // Anticipate rounded vowels and tongue placements by 20–40 ms.
+    // Do not anticipate jaw opening across plosive or lip closures.
+    const lead=(rows,channels)=>rows.map((row,i)=>row.map((value,k)=>{
+      if(!channels.includes(k)||i<=start||i>=end-4)return value;
+      const next=rows[i+2][k],future=rows[i+4][k];
+      const weight=Math.min(1,Math.abs(future-value)*6);
+      return value+weight*(.24*(next-value)+.12*(future-value));
+    }));
     return {audio:path,hint:mandarin?'教学录音 · '+(hints[key]||demo.hint):(language==='en-US'?'美式词典':'粤语女声')+' · '+file+' · '+demo.hint,
-      lips:remap(demo.lips,[0,1,0,0]),tongue:remap(demo.tongue,[.08,.12,.13,.10])};
+      lips:lead(remap(demo.lips,[0,1,0,0]),[1,2]),tongue:lead(remap(demo.tongue,[.08,.12,.13,.10]),[0,1,2])};
   }catch{return fallback;}
 }
 

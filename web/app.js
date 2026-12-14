@@ -1,8 +1,12 @@
-import {closedContour,stage,topology,enamelExposure,captureShare} from './render.js?v=1214.58';
-import {startStream} from './stream.js?v=1214.30';
+import {portraitMaterial,closedContour,stage,topology,enamelExposure,captureShare} from './render.js?v=1214.65';
+import {startStream} from './stream.js?v=1214.64';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
 let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
+const quality=$('quality');
+const savedQuality=localStorage.getItem('rigQuality');
+if(['basic','balanced','detail'].includes(savedQuality))quality.value=savedQuality;
+quality.onchange=()=>{dirty=true;localStorage.setItem('rigQuality',quality.value)};
 const scene=stage($('mesh'),$('result'),()=>{dirty=true;});
 const action=$('action');
 let actionTrack,profileId;
@@ -253,9 +257,10 @@ async function character(id,details,add=false){
     const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.30',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
+  portraitMaterial(loaded,loaded[0].p,loaded[0].p);
   const videoId=id==='ayang'?'action':(details||people.get(id))?.videoId;
   const motion=videoId?await json('/data/'+videoId+'/track.json'):null;
-  action.pause();actionPTS=null;actionTrack=motion;
+  action.pause();action.playbackRate=1;actionPTS=null;actionTrack=motion;
   if(motion){
     action.src='/data/'+videoId+'/'+(motion.actorFile||'clip.mp4');
     action.loop=true;action.muted=true;
@@ -459,7 +464,7 @@ $('follow').onchange=()=>{
 };
 const examples=new Map(), phoneGroups=new Map();
 const voice=$('demoVoice');
-import {prepareDemo,articulate} from './demo.js?v=1214.30';
+import {prepareDemo,articulate} from './demo.js?v=1214.63';
 const slow=$('slowDemo');
 slow.onchange=()=>{
   voice.playbackRate=slow.checked?.65:1;
@@ -713,7 +718,18 @@ function update(now=0){
     lastResting=resting;
     const span=track.times[i+1]-track.times[i],frac=span>0&&span<=100?Math.max(0,Math.min(1,(t*1000-track.times[i])/span)):0;
     const sourceFrame=track.frames[i];
-    const f=videoFrame?sourceFrame:interpolate(sourceFrame,track.frames[i+1],frac);
+    let f=videoFrame?sourceFrame:interpolate(sourceFrame,track.frames[i+1],frac);
+    // Use only already buffered speech. Never delay playback or change
+    // contact timing to anticipate the next tongue and rounding gesture.
+    if(speech&&f){
+      const future=track.frames[i+2];
+      if(future&&track.times[i+2]-track.times[i]<=85){
+        if(f===sourceFrame)f={...f};
+        if(f.tongue&&future.tongue)f.tongue=f.tongue.map((v,k)=>v+.16*(future.tongue[k]-v));
+        if(f.guideLips&&future.guideLips)f.guideLips=f.guideLips.map((v,k)=>
+          k===2?v+.2*(future.guideLips[k]-v):v);
+      }
+    }
     const demo=inspectedGesture(now);
     const silent=speech&&f?.p.every((point,j)=>point.every((v,k)=>Math.abs(v-track.neutral[j][k])<1e-6));
     const referencePose=videoFrame?f:reference?.frames[lastFrame(reference.times,(referencePTS??ref.currentTime)*1000+.5)];
@@ -722,7 +738,7 @@ function update(now=0){
     const visibleOpening=scene.draw(f,track.neutral,profile,viewRotation,target,$('cutaway').checked,$('wire').checked,
       demo.tongue,$('skin').checked,$('sectioned').checked,demo.lips,
       resting||silent||Boolean(videoFrame&&f?.atRest),$('cutaway').checked,$('tongueGrid').checked,videoFrame,language,
-      videoFrame&&!f?.occluded&&!resting&&!ref.seeking?enamelExposure(ref,f):null);
+      videoFrame&&!f?.occluded&&!resting&&!ref.seeking?enamelExposure(ref,f):null,quality.value);
     if(closeup){
       focusMouth(zoomPanels[0],referencePose,ref.videoWidth,ref.videoHeight);
       const actorPose=target||profile[0];

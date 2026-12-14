@@ -106,7 +106,7 @@ fs.mkdirSync(out,{recursive:true});
     await phone('θ');
     assert.match(await page.locator('#phoneGroups').innerText(),/Consonants/);
     assert.doesNotMatch(await page.locator('#phoneGroups').innerText(),/声母|韵母/);
-    assert.equal(await page.locator('.view-card svg').count(),6);
+    assert.equal(await page.locator('.view-card svg').count(),5);
     assert.deepEqual(await page.locator('.view-card input').evaluateAll(inputs=>inputs.map(i=>i.id)),
       ['wire','skin','cutaway','sectioned','tongueGrid']);
     assert.ok(await page.locator('#sectioned').isVisible() && await page.locator('#sectioned').isDisabled());
@@ -140,7 +140,7 @@ fs.mkdirSync(out,{recursive:true});
     console.log('参考视频表情',tracking);
     if(await page.locator('#zhStudio').isVisible()){
       await page.locator('#zhStudio').click();
-      await page.waitForFunction(()=>document.querySelector('#sourceLabel').textContent.includes('郑丽'));
+      await page.waitForFunction(()=>document.querySelector('#zhStudio').ariaPressed==='true'&&document.querySelector('#sourceLabel').textContent.includes('普通话'));
       await page.locator('#demo').click();
       await page.waitForFunction(()=>document.querySelector('#sourceLabel').textContent.includes('阿央'));
     }
@@ -413,6 +413,10 @@ fs.mkdirSync(out,{recursive:true});
     await orbit(131);await inspect('外唇-侧面截层');await page.locator('#reset').click();
     await page.locator('#wire').check();
     await inspect('唇体-口周联动');
+    // The first spoken frame is not neutral. Measure the static rim at rest.
+    await page.reload();await ready('已就绪');
+    await page.check('#follow input[value="none"]');await page.check('#wire');
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
     const margins=await mesh.evaluate(c=>{
       const gl=c.getContext('webgl'),data=new Uint8Array(c.width*c.height*4);
       gl.readPixels(0,0,c.width,c.height,gl.RGBA,gl.UNSIGNED_BYTE,data);
@@ -474,6 +478,7 @@ fs.mkdirSync(out,{recursive:true});
     await page.locator('#tongueGrid').check();
     await page.locator('#reset').click();
     await page.locator('.view-options').screenshot({path:path.join(out,'三维预览-控制卡片.png')});
+    await page.check('#cutaway');await page.check('#sectioned');
     await orbit(131);await inspect('口腔-侧面');
     const muscleOnly=await mesh.screenshot();
     await page.locator('#sectioned').uncheck();await inspect('颊肌-神经示意');
@@ -527,16 +532,15 @@ fs.mkdirSync(out,{recursive:true});
           const bend=.68*(1-Math.sqrt(Math.max(.005,1-(x/.36)**2)));
           // Behind the last molar the floor extends towards a fixed
           // pharyngeal attachment. Compare against its posed surface.
-          const endAngle=Math.PI*.53;
-          const tx=.423*Math.cos(endAngle),tz=.67*Math.sin(endAngle);
-          const start=.191+.67*(1-Math.cos(endAngle))+.020*tx/Math.hypot(tx,tz);
+          // Match the Hermite retromolar surface in anatomy.js.
+          const start=.90,end=1.28;
           let floorLeak=ly-(.218+.062*hollow(lz));
           const h=.218+.062*hollow(start);
           const z0=Math.sin(a)*(h+.05)+Math.cos(a)*(start-.78)+.78;
           if(z>=z0){
             const y0=Math.cos(a)*(h+.05)-Math.sin(a)*(start-.78)-.05;
-            const v=(z-z0)/(start+.30-z0);
-            floorLeak=y-(y0+(h+.038-y0)*v);
+            const v=(z-z0)/(end-z0);
+            floorLeak=y-(y0+(h+.038-y0)*v*v*(3-2*v)-(end-z0)*Math.tan(a)*v*(1-v)**2);
           }
           const leaks=[tongueCeiling(x,z)-y,floorLeak,.223+bend-z,.249+bend-lz,z-(start+.30)];
           leaks.forEach((leak,k)=>worst[k]=Math.max(worst[k],leak));
@@ -585,7 +589,8 @@ fs.mkdirSync(out,{recursive:true});
         const centerRuns=()=>mesh.evaluate(c=>{
           const gl=c.getContext('webgl'),row=new Uint8Array(c.height*4);
           gl.readPixels(Math.floor(c.width/2),0,1,c.height,gl.RGBA,gl.UNSIGNED_BYTE,row);
-          const bg=y=>row[4*y]<20&&row[4*y+1]<32;
+          // The neutral grid floor extends to the canvas edge.
+          const bg=y=>row[4*y]<55&&row[4*y]<=row[4*y+1]+3;
           let runs=0;
           for(let y=1;y<c.height;y++)if(!bg(y)&&bg(y-1))runs++;
           return runs;
@@ -593,6 +598,7 @@ fs.mkdirSync(out,{recursive:true});
         assert.equal(await centerRuns(),1,'张口时背面应完整封闭');
         await page.locator('#reset').click();await orbit(120);await inspect('张口-侧面');
         await page.locator('#reset').click();
+        await page.uncheck('#wire');await page.uncheck('#tongueGrid');
         await orbit(-3,-89);
         await page.mouse.wheel(0,-420);await inspect('张口-内唇缘仰视');
         assert.equal(await centerRuns(),1,'仰视时口腔前庭、下唇和截面应连续遮挡背景');
@@ -621,7 +627,7 @@ fs.mkdirSync(out,{recursive:true});
     await page.locator('#reset').click();
     await page.mouse.move(box.x+110,box.y+110);await page.mouse.down();
     await page.mouse.move(box.x+110,box.y+220);await page.mouse.up();await inspect('解剖-上腭');
-    await page.locator('#reset').click();await orbit(80);
+    await page.locator('#reset').click();await page.check('#cutaway');await orbit(80);
     await page.locator('#sectioned').check();
     for(const [name,label] of [['l','勒'],['j','基'],['sh','诗']]){
       await phone(name);
@@ -632,7 +638,7 @@ fs.mkdirSync(out,{recursive:true});
       }
       assert.ok(!fs.readFileSync(path.join(out,label+'-持阻.png')).equals(fs.readFileSync(path.join(out,label+'-释放.png'))));
     }
-    await page.locator('#reset').click();await orbit(131);
+    await page.locator('#reset').click();await page.check('#cutaway');await page.check('#sectioned');await orbit(131);
     await phone('l');
     await page.locator('#phase').evaluate(el=>{el.value=32;el.dispatchEvent(new Event('input'));});
     await inspect('半剖-正侧面');
@@ -660,7 +666,7 @@ fs.mkdirSync(out,{recursive:true});
     await page.waitForFunction(()=>document.querySelector('#sourceLabel').textContent.endsWith('自然站立-wav.mp4'),null,{timeout:180000});
     const poses=path.join(root,'output','数字人动作','阿央','正面嘴型参考');
     await page.locator('#photos').setInputFiles(fs.readdirSync(poses).sort().slice(0,4).map(n=>path.join(poses,n)));
-    await ready('校准完成');
+    await page.waitForFunction(()=>document.querySelector('#actorStatus').textContent.includes('校准完成'));
     assert.match(await page.locator('#samples').innerText(),/4 张/);
     if(process.argv.includes('--phonemes')){
       page.once('dialog',d=>d.accept());
@@ -723,4 +729,4 @@ fs.mkdirSync(out,{recursive:true});
     assert.deepEqual(errors,[]);
     console.log(JSON.stringify({videoUpload:true,photoFit:true,orbit:true,fullscreen:true,tts:voice}));
   }finally{await browser.close();}
-})().catch(e=>{console.error(e.message);process.exitCode=1;});
+})().catch(e=>{console.error(e.stack);process.exitCode=1;});

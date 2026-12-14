@@ -337,8 +337,8 @@ def actor_profile(folder, src, webm):
 
 
 def ingest(files, is_video, *, actor=False, webm=False):
-    if not files or (not is_video and not 2<=len(files)<=20):
-        raise HTTPException(400,'请选择 2 至 20 张形象照片，第一张为闭口正面照。')
+    if not files or (not is_video and not 1<=len(files)<=20):
+        raise HTTPException(400,'请选择 1 至 20 张形象照片，第一张为闭口正面照。')
     try:
         with TemporaryDirectory(dir=STORE) as tmp:
             folder=Path(tmp)
