@@ -189,10 +189,21 @@ fs.mkdirSync(out,{recursive:true});
           const plate=action.frames[i],drive=source.frames[i];if(!plate||!drive)continue;
           const out=portraitContour(drive.p,source.neutral,plate.p,samples);
           const observed=seam(drive.p);
+          // Inverted landmark pairs have no physical opening. Compare the
+          // corrected mesh to their midpoint and independently reject overlap.
+          const projected=seam(referenceContour(drive.p,source.neutral,plate.p,samples));
+          for(let j=1;j<10;j++){
+            if(projected[j]>projected[20-j]+1e-7)throw Error('上下唇交叉 '+i);
+            if(observed[j]>observed[20-j]){
+              const middle=(observed[j]+observed[20-j])/2;
+              if(Math.abs(projected[j]-projected[20-j])>1e-7)throw Error('交叉点未合拢 '+i);
+              observed[j]=observed[20-j]=middle;
+            }
+          }
           const error=p=>Math.max(...seam(p).map((y,k)=>Math.abs(y-observed[k])));
           const prior=retarget(drive.p,source.neutral,plate.p,samples);
           priorError=Math.max(priorError,error(expressionContour(prior,drive,source.neutral,plate.p)));
-          referenceError=Math.max(referenceError,error(referenceContour(drive.p,source.neutral,plate.p,samples)));
+          referenceError=Math.max(referenceError,...projected.map((y,k)=>Math.abs(y-observed[k])));
           const portrait=seam(out);
           const peak=Math.max(...observed.slice(1,10).map((v,i)=>observed[19-i]-v));
           for(let j=1;j<10;j++){

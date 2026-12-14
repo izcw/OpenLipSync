@@ -1,5 +1,5 @@
 // Two observed contours, with smooth interpolation between the measured anchors.
-import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.9';
+import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.10';
 const N=288, LIP=20, LAYERS=44, BACK=19;
 const totalRings=LAYERS+1+BACK;
 const mix = (a,b,t) => a.map((v,k)=>v+(b[k]-v)*t);
@@ -222,7 +222,7 @@ export function referenceContour(frame,neutral,base,samples){
   // removed. Rotate the complete contour once instead of lifting its ends.
   const angle=a=>Math.atan2(a.axis[0][1],a.axis[0][0]);
   const roll=angle(source)-angle(rest),cos=Math.cos(roll),sin=Math.sin(roll);
-  return driven.map((p,i)=>{
+  const contour=driven.map((p,i)=>{
     const inner=20+i%20,offset=diff(frame[inner],source.center);
     const coords=source.axis.map(axis=>dot(offset,axis)*target.size/source.size);
     const q=i===0||i===10?p:p.map((v,k)=>v-driven[inner][k]+target.center[k]+
@@ -230,6 +230,18 @@ export function referenceContour(frame,neutral,base,samples){
     const [x,y]=diff(q,target.center);
     return [target.center[0]+cos*x-sin*y,target.center[1]+sin*x+cos*y,q[2]];
   });
+  // Occlusion can reverse a detected lip pair. Collapse only these pairs,
+  // carrying their outer landmarks with them to preserve lip thickness.
+  for(let j=1;j<10;j++){
+    const u=20+j,l=40-j;
+    if(dot(diff(frame[l],frame[u]),source.axis[1])>=0)continue;
+    const seam=mix(contour[u],contour[l],.5);
+    for(const k of [u,l]){
+      contour[k-20]=contour[k-20].map((v,d)=>v+seam[d]-contour[k][d]);
+      contour[k]=seam.slice();
+    }
+  }
+  return contour;
 }
 // Follow the observed lip contact and aperture in the target's lip axes.
 // Preserve the plate's seam shape, depth and vermilion thickness.
@@ -270,7 +282,7 @@ export function portraitContour(frame,neutral,base,samples,expression){
   // Near contact, a one-pixel dark slit can read as a much wider mouth.
   // Ease into the actor's own closed seam as the last visible gap disappears.
   const centerGap=Math.max(0,dot(diff(frame[35],frame[25]),from.axis[1])/from.size);
-  const release=smoothStep(clip((.65*peakGap+.35*centerGap-.033)/.052,0,1));
+  const release=smoothStep(clip((.65*peakGap+.35*centerGap-.018)/.038,0,1));
   if(release===1)return out;
   const closed=apertureProfile(base).every(g=>Math.abs(g)<.012)?base:closedContour(base);
   return release===0?closed:out.map((p,i)=>mix(closed[i],p,release));
@@ -293,7 +305,7 @@ export function enamelExposure(video,frame){
   if(span<14||len(diff(pixels[35],pixels[25]))<2.5)return null;
   const skin=pixels.slice(3,8).map(([x,y])=>[x,y-Math.max(2,.065*span)]);
   const sampleAt=t=>Array.from({length:5},(_,j)=>mix(pixels[23+j],pixels[37-j],t));
-  const points=[...skin,...sampleAt(.18),...sampleAt(.80)];
+  const points=[...skin,...sampleAt(.18),...sampleAt(.80),...sampleAt(.09),...sampleAt(.28)];
   const x=Math.floor(Math.min(...points.map(p=>p[0])))-1,y=Math.floor(Math.min(...points.map(p=>p[1])))-1;
   const dw=Math.ceil(Math.max(...points.map(p=>p[0])))-x+2,dh=Math.ceil(Math.max(...points.map(p=>p[1])))-y+2;
   if(x<0||y<0||x+dw>w||y+dh>h)return null;
@@ -308,7 +320,10 @@ export function enamelExposure(video,frame){
   const surround=median(0);
   if(surround<20)return null;
   const gain=i=>.60+.48*smoothStep(clip((median(i)/surround-.32)/.55,0,1));
-  const result=[gain(5),gain(10)];
+  // A narrow upper incisor band can sit above the old single sample.
+  // Require a broad highlight across the arch, not a bright lone pixel.
+  const band=Math.max(gain(5),gain(15),gain(20));
+  const result=[gain(5)*.35+band*.65,gain(10)];
   referenceExposure.set(frame,result);return result;
 }
 // Estimate the native edge spread of the upper lip. The median of five
@@ -1072,7 +1087,10 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         };
         actor.clearDepth();
         drawLining(actor,surface,displayed,mouthOrigin,mouthWidth,projectOral,gap*1.18);
-        actor.oral(projectOral,gap*1.18,tongue,1,false,false,false,false,exposure);
+        // Compensate for the highlight lost when filtering a thin tooth edge
+        // down to portrait resolution. Leave the lower arch in shadow.
+        const portraitLight=exposure?[exposure[0]*(1+.22*openWeight*clip((130-pixels)/80,0,1)),exposure[1]]:null;
+        actor.oral(projectOral,gap*1.18,tongue,1,false,false,false,false,portraitLight);
       }
       actor.mask(0);
       if(gap>0)actor.matchAperture(surface,lipEdgeSpread(s));

@@ -6,11 +6,25 @@ const {chromium}=require('../../tools/tm-digicol-dpm/node_modules/playwright');
 const root=path.resolve(__dirname,'../..');
 const output=path.join(root,'output/口型网格实验/验收');
 
+const dialogue=process.argv.includes('--dialogue');
+const fixture=path.join(output,'星云金融','round3');
 async function capture(){
   const browser=await chromium.launch({channel:'chrome',args:['--enable-unsafe-swiftshader']});
   let encoder;
   try{
     const page=await browser.newPage({viewport:{width:1720,height:940}});
+    if(dialogue){
+      await page.route('**/data/demo/track.json',r=>r.fulfill({path:fixture+'.json',contentType:'application/json'}));
+      const bytes=fs.readFileSync(fixture+'.mp4');
+      await page.route('**/data/demo/clip.mp4',r=>{
+        const range=r.request().headers().range;
+        if(!range)return r.fulfill({body:bytes,contentType:'video/mp4'});
+        const [start,end]=range.slice(6).split('-');
+        const last=Math.min(Number(end||bytes.length-1),bytes.length-1);
+        return r.fulfill({status:206,contentType:'video/mp4',body:bytes.subarray(+start,last+1),
+          headers:{'accept-ranges':'bytes','content-range':'bytes '+start+'-'+last+'/'+bytes.length}});
+      });
+    }
     await page.goto('http://127.0.0.1:18779');
     await page.waitForFunction(()=>document.querySelector('#state').textContent.includes('已就绪') &&
       ['ref','action'].every(id=>document.getElementById(id).readyState>=2));
@@ -55,8 +69,8 @@ async function capture(){
     if(times.some((t,i)=>t!==40*i))throw Error('此验收样片应为 25 FPS');
     fs.mkdirSync(output,{recursive:true});
     encoder=spawn(path.join(root,'tools/ffmpeg/ffmpeg.exe'),['-v','error','-y','-f','image2pipe','-framerate','25','-i','pipe:0',
-      '-i',path.join(output,'../demo/clip.mp4'),'-map','0:v','-map','1:a?','-c:v','libx264','-crf','14','-pix_fmt','yuv420p','-c:a','copy',
-      '-movflags','+faststart',path.join(output,'阿央逐帧四路对照.mp4')],{stdio:['pipe','inherit','inherit']});
+      '-i',dialogue?fixture+'.mp4':path.join(output,'../demo/clip.mp4'),'-map','0:v','-map','1:a?','-c:v','libx264','-crf','14','-pix_fmt','yuv420p','-c:a','copy',
+      '-movflags','+faststart',dialogue?fixture+'-compare.mp4':path.join(output,'阿央逐帧四路对照.mp4')],{stdio:['pipe','inherit','inherit']});
     const finished=once(encoder,'close');
     for(let i=0;i<times.length;i++){
       const data=await page.evaluate(index=>window.captureFrame(index),i);
