@@ -1,5 +1,5 @@
-import {stage,topology,enamelExposure} from './render.js?v=1214.11';
-import {startStream} from './stream.js?v=1214.11';
+import {stage,topology,enamelExposure} from './render.js?v=1214.12';
+import {startStream} from './stream.js?v=1214.12';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
 let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
@@ -74,12 +74,12 @@ async function character(id){
     if(loaded[0].nasalSurface)loaded[0].nasalSurface.profile={
       step:2/29,baseBehindLip:1/29,relief:[0,3,6,7,7,6,4,3,1,0,0].map(px=>px/29)
     };
-    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.11',import.meta.url);
+    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.12',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
   profile=loaded;profileId=id;localStorage.setItem('rigProfile',id);dirty=true;
   $('samples').textContent=loaded.length+' 张照片已拟合';
-  $('personLabel').textContent=id==='ayang'?'阿央 · 抬手讲解原动作':'自定义角色 · 固定参考头姿';
+  $('personLabel').textContent=id==='ayang'?'阿央 · 抬手讲解原动作':'自定义角色 · 固定人物头姿';
 }
 async function setReference(id,label){
   stopDemo();
@@ -456,8 +456,9 @@ function update(now=0){
     previous=i;dirty=false;
     if(media.paused||now-lastStats>250){
     lastStats=now;
+    const actorRotation=(target||profile[0]).r;
     const stats=[['有效跟踪',(track.coverage*100).toFixed(1)+'%'],['当前帧',(i+1)+' / '+track.frames.length],
-      ['唇面 / 口腔顶点',topology.vertices+' / '+topology.oralVertices],['头部偏航',speech?'语音模式':f?(Math.atan2(f.r[2],f.r[8])*180/Math.PI).toFixed(1)+'°':'跟踪丢失']];
+      ['唇面 / 口腔顶点',topology.vertices+' / '+topology.oralVertices],['合成人物偏航',actorRotation?(Math.atan2(actorRotation[2],actorRotation[8])*180/Math.PI).toFixed(1)+'°':'跟踪丢失']];
     $('stats').replaceChildren(...stats.flatMap(([k,v])=>{const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=k;dd.textContent=v;return [dt,dd];}));
     }
   }

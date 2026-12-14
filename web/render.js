@@ -1,5 +1,5 @@
 // Two observed contours, with smooth interpolation between the measured anchors.
-import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.11';
+import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.12';
 const N=288, LIP=20, LAYERS=44, BACK=19;
 const totalRings=LAYERS+1+BACK;
 const mix = (a,b,t) => a.map((v,k)=>v+(b[k]-v)*t);
@@ -256,16 +256,22 @@ export function portraitContour(frame,neutral,base,samples,expression){
   const drop=dot(diff(frame[35],neutral[35]),rest.axis[1])/rest.size;
   const confidence=.85*smoothStep(clip((lift+drop-.018)/.085,0,1));
   const upper=prior+confidence*(clip(lift/Math.max(.01,lift+drop),.06,.62)-prior);
+  const baseline=(p,i,axes)=>dot(diff(mix(p[20+i],p[40-i],upper),axes.center),axes.axis[1])/axes.size;
+  const centerBias=baseline(frame,5,from)-baseline(base,5,target);
   let peakGap=0;
   for(let i=1;i<10;i++){
     const u=20+i,l=40-i;
     const gap=Math.max(0,dot(diff(frame[l],frame[u]),from.axis[1])/from.size);
     peakGap=Math.max(peakGap,gap);
-    const seam=(p,axes)=>dot(diff(mix(p[u],p[l],upper),axes.center),axes.axis[1])/axes.size;
+    const seam=(p,axes)=>baseline(p,i,axes);
     const motion=seam(frame,from)-seam(neutral,rest);
     const center=mix(base[u],base[l],upper);
     const opening=gap<=.38?gap:.38+.12*Math.tanh((gap-.38)/.12);
-    const shift=(1-confidence)*.045*Math.tanh(motion/.07);
+    // Carry the measured curvature in the actor's mouth axes. Bound the
+    // displacement at the corners so the source cannot resize the actor.
+    const measured=seam(frame,from)-dot(diff(center,target.center),target.axis[1])/target.size;
+    const shift=.72*clip(measured-centerBias,-.045,.045)*Math.sin(Math.PI*i/10)+
+      (1-confidence)*.045*Math.tanh(motion/.07);
     // Bring the two rims into actual 3-D contact also in a profile view.
     const contact=1-smoothStep(clip(gap/.055,0,1));
     const line=mix(out[u],out[l],upper);
@@ -901,13 +907,34 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const mouthOrigin=specimen.anchor.map((v,k)=>centerTarget[k]+v*mouthWidth);
       const local=p=>diff(p,centerTarget).map(v=>v/mouthWidth);
       const origin=local(mouthOrigin);
+      // Measure exposure in the portrait camera, perpendicular to the
+      // projected corners. Translate both rims together, never the teeth.
+      if(referenceVideo&&exposure&&aperture>.035&&!resting){
+        const span=rotate(diff(base.p[10],base.p[0]),s.r);
+        const norm=Math.max(.001,Math.hypot(span[0],span[1]));
+        const normal=s.r.slice(3,6).map((v,k)=>(v*span[0]-s.r[k]*span[1])/norm);
+        const tip=upperIncisalEdge.map((v,k)=>mouthOrigin[k]+(k?v:0)*mouthWidth);
+        const visible=dot(diff(tip,dst[25]),normal)/mouthWidth;
+        const desired=Math.min(.052,.17*aperture);
+        const strength=smoothStep(clip((aperture-.035)/.075,0,1));
+        const correction=clip(desired-visible,-.042,.038)*
+          (visible>desired?1:Math.sqrt(exposure[2]))*strength;
+        const axis=lipAxes(base.p).axis[1];
+        const travel=mouthWidth*correction/Math.max(.7,dot(axis,normal));
+        dst=dst.map((p,i)=>{
+          const weight=Math.sin(Math.PI*(i%20)/10);
+          return p.map((v,k)=>v-axis[k]*travel*weight);
+        });
+      }
       const lipSpread=clip((width(dst)/mouthWidth-.93)*2,0,1);
       const tongue=frame.tongue||[.08,.12+.34*lipSpread,.13,.10-.65*aperture];
       const rounding=clip((1-width(pts)/Math.max(.001,width(neutral)))*4+
         (frame.expression?.[8]||0)*.7,-1,1);
       // In a rounded vowel the commissures meet before the central aperture
       // closes. Moving both entire lip rows vertically produces a smile.
-      let meshLips=referenceVideo&&!resting?referenceContour(pts,neutral,base.p,samples):dst;
+      // Both views use the same actor-local landmarks. Only the inspection
+      // camera and explicitly selected articulation may override this view.
+      let meshLips=dst;
       if(inspectLips){
         const [gap,spread,purse,labiodental]=inspectLips;
         const upperTravel=openingShare(inspectLips,[],inspectTongue||[]);
@@ -939,7 +966,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const fit=zoom*.88/specimen.radius[Number(cutaway)];
       const projectMesh=point=>{
         const centered=cutaway?point:[point[0],point[1],point[2]-.095];
-        const v=follow?rotate(centered,frame.r):centered;
+        const v=follow?rotate(centered,s.r):centered;
         const x=v[0]*Math.cos(yaw)+v[2]*Math.sin(yaw), z=v[2]*Math.cos(yaw)-v[0]*Math.sin(yaw);
         const y=v[1]*Math.cos(pitch)-z*Math.sin(pitch);
         // Fit a rotation-invariant envelope (in resting mouth widths) into
@@ -950,12 +977,12 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const forward=2*(projectMesh([0,0,1])[2]-projectMesh([0,0,0])[2]);
       const frontVisible=forward>0;
       const meshGap=inspectLips?inspectLips[0]:clip((meshLips[35][1]-meshLips[25][1])/mouthWidth,0,.55);
-      const jawTravel=cutaway||inspectLips ? .84 : 1.18;
+      const jawTravel=inspectLips ? .84 : 1.18;
       // Lips can part while the incisors stay close. Fit the rigid mandible
       // to the detected lower tooth band, using the same hinge as the shader.
-      const jawFor=(lips,gap,travel,shift=0)=>{
+      const jawFor=(lips,gap,travel)=>{
         if(!exposure?.[3]||inspectLips||gap<=.04)return travel;
-        const edge=(lips[35][1]-mouthOrigin[1])/mouthWidth-shift;
+        const edge=(lips[35][1]-mouthOrigin[1])/mouthWidth;
         const target=edge-Math.min(.056,gap*.23);
         let lo=.04,hi=travel;
         for(let i=0;i<9;i++){
@@ -1096,9 +1123,9 @@ export function stage(meshCanvas,actorCanvas,invalidate){
           }
         }
       }
-      const upperBand=(mouthOrigin[1]-displayed[25][1])/mouthWidth+upperIncisalEdge[1];
-      const shift=clip(.24*aperture-upperBand,0,.032)*(exposure?.[2]||0)*openWeight;
-      const portraitJaw=jawFor(displayed,aperture,aperture*1.18,shift);
+      // Keep the upper arch rigid. Match the specimen hinge without a
+      // second vertical translation of the teeth in the portrait.
+      const portraitJaw=inspectLips?aperture*1.18:inspectionGap;
       fillSurface(surface,displayed,s.p,p=>pos(uv(p,s)),native,tissue,expression,null,null,false,lipRoll,rounding,contactAt(portraitJaw),LAYERS+1);
       actor.vertices(surface);
       if(lipsAtRest){
@@ -1112,7 +1139,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const gap=aperture;
       if(gap>0){
         const projectOral=p=>{
-          const point=p.map((v,k)=>v*mouthWidth+mouthOrigin[k]+(k===1?shift*mouthWidth:0));
+          const point=p.map((v,k)=>v*mouthWidth+mouthOrigin[k]);
           const v=pos(uv(point,s));v[2]=rotate(p,s.r)[2]*.55;return v;
         };
         actor.clearDepth();
@@ -1120,13 +1147,13 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         // Compensate for the highlight lost when filtering a thin tooth edge
         // down to portrait resolution. Preserve shadow when enamel is absent.
         const portraitLight=exposure?[
-          Math.min(1.22,exposure[0]*(1+.20*openWeight*exposure[2])),
+          Math.min(1.28,exposure[0]*(1+.24*openWeight*exposure[2])),
           Math.min(1.88,exposure[1]*(1+.32*exposure[3]))
         ]:null;
         actor.oral(projectOral,portraitJaw,tongue,1,false,false,false,false,portraitLight);
       }
       actor.mask(0);
-      if(gap>0)actor.matchAperture(surface,lipEdgeSpread(s)*(1-.19*(exposure?.[2]||0)));
+      if(gap>0)actor.matchAperture(surface,lipEdgeSpread(s)*(1-.29*(exposure?.[2]||0)));
       // Measure the visible gap perpendicular to the projected mouth, including head roll.
       const dx=(surface[N/2*7]-surface[0])*actorCanvas.width*.5;
       const dy=(surface[N/2*7+1]-surface[1])*actorCanvas.height*.5;

@@ -247,6 +247,18 @@ fs.mkdirSync(out,{recursive:true});
             for(let i=0;i<mask.length;i++)mask[i]=Number(px[4*i]>60);
             return {mask,px};
           };
+          // Head motion belongs to the actor. Changing only the reference
+          // rotation must not move either the teeth or the specimen outline.
+          const turned=[.8,0,.6,0,1,0,-.6,0,.8];
+          const poseView=(reference,actor)=>{
+            scene.draw({...source.frames[25],r:reference},source.neutral,[sample],true,
+              {...sample,r:actor},false,false,null,true,false,null,false,false,false,true);
+            return outline().px;
+          };
+          const original=poseView(sample.r,sample.r);
+          const refOnly=poseView(turned,sample.r),actorOnly=poseView(sample.r,turned);
+          if(original.some((v,i)=>v!==refOnly[i])||!original.some((v,i)=>v!==actorOnly[i]))
+            throw Error('网格未跟随合成人物头姿');
           let initial,changedInterior=false;
           for(const [i,lips] of example.lips.entries()){
             scene.draw(source.frames[0],source.neutral,[sample],false,sample,false,false,
