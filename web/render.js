@@ -601,6 +601,8 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
     const pad=lower ? .78+.22*lobe : .62+.38*Math.exp(-((Math.abs(side)-.28)**2)/.045);
     const fullness=Math.min(tissue*(lower?.24:.21),.024*size)*lobe*(1+lipRoll*(.40+.85*rounding));
     const rearDepth=size*(.032+(centralLipDepth-.032)*lobe);
+    const rollVolume=lipRoll*lobe*(.5+.5*rounding);
+    const rimRadius=Math.min(.032*size,tissue*.23)*rollVolume;
     const corner=corners[side<0?0:1], cheek=side*side, jawWeight=Math.max(0,vertical);
     const margin=skinMargin(side,vertical,size,Boolean(rim));
     if(rim){
@@ -667,6 +669,12 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
         const border=rim&&k<2?outer[k]:base[k];
         let v=skin?outer[k]+(border+margin[k]-outer[k])*t+clip(muscle[k],-.12*size,.12*size)*spread:
           inner[k]+(outer[k]-inner[k])*t;
+        if(!skin&&ringCount===totalRings&&!textureUV){
+          // Carry the crest into the opening on both surfaces. The larger
+          // inner radius spreads the bend across the visible wet lip.
+          if(k===1)v-=vertical*rimRadius*.32*(1-t)**2;
+          if(k===0&&back)v-=side*rimRadius*section;
+        }
         if(!skin&&lipRoll){
           // The in-plane roll must taper in the same coordinate as the
           // contour interpolation, or the last lip rings overshoot the rim.
@@ -676,7 +684,7 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
         }
         if(k===2&&!skin){
           v+=section*(back?rearDepth:-fullness);
-          if(back&&lower&&ringT<returnEnd){
+          if(back&&ringT<returnEnd){
             // Ease into the inner wall with a quarter-ellipse. Match the
             // original depth at the shared vestibule ring.
             const arc=Math.sin(Math.PI*returnEnd)*Math.sin(Math.PI*.5*ringT/returnEnd);
@@ -684,7 +692,7 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
           }
           // Round the visible shoulder of the lip before it turns inward.
           if(ringCount===totalRings&&!back&&!textureUV)
-            v-=size*(lower?.023:.014)*lobe*section*(1-t)**2;
+            v-=(size*(lower?.023:.014)*lobe+rimRadius*.65)*section*(1-t)**2;
         }
         if(dental&&!skin){
           if(k===0)lipX=(v-dental.origin[0])/size;
@@ -917,7 +925,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         mesh.vertices(view);mesh.depth(true);mesh.offset(wire);
         const lipImage=identity.meshLipImage;
         const wall=visibleInterior?lipReturn:backShell;
-        mesh.draw(wall,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
+        if(!visibleInterior)mesh.draw(wall,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
         mesh.draw(lipSurface,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
         if(showSkin)mesh.draw(skinSurface,[1,1,1],identity.image);
         mesh.offset(false);
