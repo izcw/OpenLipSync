@@ -1,5 +1,5 @@
-import {stage,topology,enamelExposure} from './render.js?v=1214.22';
-import {startStream} from './stream.js?v=1214.22';
+import {stage,topology,enamelExposure,captureShare} from './render.js?v=1214.23';
+import {startStream} from './stream.js?v=1214.23';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
 let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
@@ -66,6 +66,11 @@ function lastFrame(times,t){
 const people=new Map([['ayang',{name:'阿央',labels:'自然闭口 自然微张 AH-啊 EE-衣 OO-乌 OH-哦 F-唇齿 M-闭合 S-咝音露齿 L-舌尖上抬'.split(' ')}]]);
 const actions=new Map();
 const longClips={
+  longStar:['ad7d1f22af0cd7bc33568c9b46aacf9b','星云 · 金融理财专家 · 两轮问答 · 无声 01:12'],
+  broadcastHK:['4208228b60636b0d12cee4afc6151b36','香港政府新闻网 · 粤语发言 · 00:37'],
+  broadcastHai:['302cfe1a8d7c3f7687f64f4f89d211f1','新闻联播 · 海霞 · 含听播停顿 · 无声 01:03'],
+  broadcastPan:['0d565b31635a17dafdf40971228a38f7','新闻联播 · 潘涛 · 含听播停顿 · 无声 01:03'],
+  longEn:['7949843b4316e57cf90c1eeac91502ca','美式英语 · VOA 主持人六段合辑 · 00:51'],
   longZh:['06ce0f1b6bd0a6d6fbf3187f12573f75','普通话 · 同一讲者五段合辑 · 00:56'],
   longYue:['90597a5b2fcb8f2ab1c59a01dc97dde4','粤语 · 连续发言 · 01:56']
 };
@@ -90,7 +95,7 @@ function remember(key,map){
 }
 function refreshActions(){
   const list=$('referenceList');
-  const presets={demo:'demo',star:'xingyun',presenter:$('presenter').dataset.source,longZh:longClips.longZh[0],longYue:longClips.longYue[0]};
+  const presets={demo:'demo',star:'xingyun',presenter:$('presenter').dataset.source,...Object.fromEntries(Object.entries(longClips).map(([key,[id]])=>[key,id]))};
   const uploaded=!!referenceId&&!Object.values(presets).includes(referenceId);
   for(const [button,id] of Object.entries(presets))$(button).setAttribute('aria-pressed',String(!!id&&id===referenceId));
   $('upload').parentElement.classList.toggle('current',uploaded);
@@ -151,7 +156,7 @@ async function character(id,details){
     if(loaded[0].nasalSurface)loaded[0].nasalSurface.profile={
       step:2/29,baseBehindLip:1/29,relief:[0,3,6,7,7,6,4,3,1,0,0].map(px=>px/29)
     };
-    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.22',import.meta.url);
+    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.23',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
   profile=loaded;profileId=id;localStorage.setItem('rigProfile',id);dirty=true;
@@ -174,11 +179,11 @@ async function setReference(id,label){
   localStorage.setItem('rigReference',JSON.stringify([id,label]));
   if(/^[0-9a-f]{32}$/.test(id)){actions.set(id,{name:label});remember('rigActions',actions)}
   refreshActions();
-  const cues={visual:'粤语原声 · 舌位按嘴型估算',asr:'按原声识别的普通话驱动舌位',transcript:'按校对台词驱动舌位',
+  const cues={visual:'原声播放 · 舌位按嘴型估算',asr:'按原声识别的普通话驱动舌位',transcript:'按校对台词驱动舌位',
     unavailable:'原声识别未完成，可填写台词对齐舌位','no-speech':'未识别到语音'};
   syncMode();message('视频轨迹已就绪 · '+(cues[data.tongueSource]||'无原声，舌位仅按口形估算'));
 }
-function stabilizeCapture(data){
+export function stabilizeCapture(data){
   // Only bridge a single missed detection with closely spaced neighbours.
   // Filter isolated reversals in muscle signals without delaying the lips.
   const {frames,times}=data;
@@ -197,6 +202,16 @@ function stabilizeCapture(data){
     if(a.tissue&&b.tissue&&frame.tissue)
       result.tissue=frame.tissue.map((p,j)=>p.map((v,k)=>damp(v,a.tissue[j][k],b.tissue[j][k])));
     return result;
+  });
+  // Only correct one-frame reversals in the split, never the aperture or timing.
+  const shares=data.frames.map(f=>f&&captureShare(f.p,data.neutral,f.expression));
+  shares.forEach((s,i)=>{
+    const a=shares[i-1],b=shares[i+1];
+    if(!s||!a||!b||times[i+1]-times[i-1]>100||Math.min(a.confidence,s.confidence,b.confidence)<.35)return;
+    const f=data.frames[i];
+    if([i-1,i+1].some(j=>Math.abs(data.frames[j].r[2]-f.r[2])>.1||Math.abs(data.frames[j].scale/f.scale-1)>.08))return;
+    const nearest=Math.max(Math.min(a.upper,b.upper),Math.min(Math.max(a.upper,b.upper),s.upper));
+    f.stableShare={...s,upper:s.upper+Math.max(-.065,Math.min(.065,.55*(nearest-s.upper)))};
   });
 }
 function syncMode(){
@@ -291,7 +306,7 @@ followMode.onchange=()=>{
 };
 const examples=new Map(), phoneGroups=new Map();
 const voice=$('demoVoice');
-import {prepareDemo,articulate} from './demo.js?v=1214.22';
+import {prepareDemo,articulate} from './demo.js?v=1214.23';
 const slow=$('slowDemo');
 slow.onchange=()=>{
   voice.playbackRate=slow.checked?.65:1;

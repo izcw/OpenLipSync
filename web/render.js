@@ -245,17 +245,20 @@ export function referenceContour(frame,neutral,base,samples){
 }
 // Follow the observed lip contact and aperture in the target's lip axes.
 // Preserve the plate's seam shape, depth and vermilion thickness.
-export function portraitContour(frame,neutral,base,samples,expression){
-  const out=retarget(frame,neutral,base,samples,true);
-  const from=lipAxes(frame),rest=lipAxes(neutral),target=lipAxes(out);
-  if(!from||!rest||!target)return base;
+export function captureShare(frame,neutral,expression){
+  const rest=lipAxes(neutral);
   const prior=frameShare(frame,neutral,{expression});
-  // Track both lips relative to the head, even when the corners move.
-  // Near contact the ratio is ill-conditioned, so ease back to the prior.
+  if(!rest)return {upper:prior,confidence:0};
   const lift=dot(diff(neutral[25],frame[25]),rest.axis[1])/rest.size;
   const drop=dot(diff(frame[35],neutral[35]),rest.axis[1])/rest.size;
   const confidence=.85*smoothStep(clip((lift+drop-.018)/.085,0,1));
-  const upper=prior+confidence*(clip(lift/Math.max(.01,lift+drop),.06,.62)-prior);
+  return {upper:prior+confidence*(clip(lift/Math.max(.01,lift+drop),.06,.62)-prior),confidence};
+}
+export function portraitContour(frame,neutral,base,samples,expression,stableShare){
+  const out=retarget(frame,neutral,base,samples,true);
+  const from=lipAxes(frame),rest=lipAxes(neutral),target=lipAxes(out);
+  if(!from||!rest||!target)return base;
+  const {upper,confidence}=stableShare??captureShare(frame,neutral,expression);
   const baseline=(p,i,axes)=>dot(diff(mix(p[20+i],p[40-i],upper),axes.center),axes.axis[1])/axes.size;
   const centerBias=baseline(frame,5,from)-baseline(base,5,target);
   let peakGap=0;
@@ -927,7 +930,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const base=s.p?s:samples[0];
       let dst;
       if(resting)dst=closedContour(base.p);
-      else if(referenceVideo)dst=portraitContour(pts,neutral,base.p,samples,frame.expression);
+      else if(referenceVideo)dst=portraitContour(pts,neutral,base.p,samples,frame.expression,frame.stableShare);
       else{
         dst=retarget(pts,neutral,base.p,samples,true,lowerShare);
         if(Number.isFinite(frame.guideGap)){
