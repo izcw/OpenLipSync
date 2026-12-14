@@ -1,5 +1,5 @@
 // Two observed contours, with smooth interpolation between the measured anchors.
-import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.6';
+import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.7';
 const N=288, LIP=20, LAYERS=44, BACK=19;
 const totalRings=LAYERS+1+BACK;
 const mix = (a,b,t) => a.map((v,k)=>v+(b[k]-v)*t);
@@ -73,16 +73,16 @@ const throatRing=innerWall[innerWall.length-1-returnSteps];
 const lipReturn=backShell.slice(-returnSteps*N*6);
 const innerOpening=[];
 const lipSurface=triangles.slice(0,LIP*N*6);
-// Registered contours of the generated 1536 × 1024 albedo, left to right.
+// Registered contours of the 910 × 898 frontal reference, left to right.
 // Each lip samples its own side of the closed seam as the aperture opens.
 function lipStrip(ring,back){
   // Reserve the inner third of the source lip for the curved return.
   return back ? .32*(1-innerLipFade(ring)) : .32+.68*smoothStep(ring);
 }
 function lipMaterialUV(){
-  const seam=[446,474,488,484,483,493,485,481,483,471,443];
-  const upper=[446,432,397,352,321,350,320,350,394,427,443];
-  const lower=[446,537,612,680,726,746,730,682,620,533,443];
+  const seam=[629,632,634,635,636,638,636,635,634,634,631];
+  const upper=[629,628,624,618,615,618,615,618,624,630,631];
+  const lower=[629,644,654,662,666,668,665,661,654,644,631];
   const uv=new Float32Array(topology.vertices*3);
   for(let i=0;i<N;i++){
     const u=(1-Math.cos(2*Math.PI*i/N))/2,top=i<=N/2;
@@ -91,13 +91,16 @@ function lipMaterialUV(){
     for(let j=0;j<totalRings;j++){
       if(j>LIP&&j<=LAYERS)continue;
       const ring=j<=LIP?j/LIP:1-(j-LAYERS)/(BACK+1);
-      const t=lipStrip(ring,j>LAYERS);
+      // Keep the photographed contact shadow on the crest. Return to
+      // vermilion inside so opening the mouth never duplicates the seam.
+      const inside=j>LAYERS;
+      const t=inside ? .42*innerLipFade(ring) : ring*(.56+.44*ring);
       const edge=at(top?upper:lower),y=at(seam);
       const offset=(j*N+i)*3;
-      uv[offset]=(112+1310*u)/1536;
-      uv[offset+1]=(y+(edge-y)*(.025+.96*t))/1024;
-      const fade=clip((1-t)/.42,0,1)*smoothStep(clip(t/.24,0,1));
-      uv[offset+2]=fade*fade*(3-2*fade)*Math.sin(Math.PI*u)**.7;
+      uv[offset]=(395.5+159*u)/910;
+      uv[offset+1]=(y+.5+(edge-y)*t)/898;
+      const fade=inside ? 1-innerLipFade(ring) : smoothStep(clip((1-t)/.32,0,1));
+      uv[offset+2]=fade*smoothStep(clip(Math.sin(Math.PI*u)*2.6,0,1));
     }
   }
   return uv;
@@ -356,11 +359,10 @@ function webgl(canvas) {
     vec3 c=textured>.5?texture2D(texA,a).rgb:color*(.95-.36*depth);
     if(blend>0.)c=mix(c,texture2D(texB,b).rgb,blend);
     if(lipWeight>.0){
-      vec3 fine=texture2D(texB,b).rgb-texture2D(texB,b,3.).rgb;
-      c+=clamp(dot(fine,vec3(.299,.587,.114)),-.032,.032)*.74*lipWeight;
+      c=mix(c,texture2D(texB,b).rgb,lipWeight*.94);
     }
     if(pointSize>1.&&distance(gl_PointCoord,vec2(.5))>.5)discard;
-    c*=mix(1.,tone,sculpt);
+    c*=mix(1.,tone,sculpt*(1.-.78*lipWeight));
     if(textured>.5 && sculpt>.5 && liningMix>0.)
       c=mix(c,vec3(.33,.137,.145)*(.95-.36*depth)*.81,liningMix);
     gl_FragColor=vec4(c,feather);}`]]){
@@ -392,7 +394,7 @@ function webgl(canvas) {
   const blank=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,blank);
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,255,255,255]));
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
-  function texture(image,unit,mipmap=false){
+  function texture(image,unit){
     gl.activeTexture(gl.TEXTURE0+unit);
     if(image&&image===opticalTexture){gl.bindTexture(gl.TEXTURE_2D,image);return;}
     if(!image){gl.bindTexture(gl.TEXTURE_2D,blank);return;}
@@ -401,10 +403,7 @@ function webgl(canvas) {
       for(const [p,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])
         gl.texParameteri(gl.TEXTURE_2D,p,v);
       gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,image);
-      if(mipmap){
-        gl.generateMipmap(gl.TEXTURE_2D);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-      }
+
     }else {
       gl.bindTexture(gl.TEXTURE_2D,textures.get(image));
       if(image!==uploadedVideo&&(image instanceof HTMLCanvasElement||image instanceof HTMLVideoElement&&image.readyState>=2))
@@ -465,7 +464,7 @@ function webgl(canvas) {
       if(!indices.has(ids)){const buf=gl.createBuffer();indices.set(ids,buf);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,buf);
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(ids),gl.STATIC_DRAW);}
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,indices.get(ids));
-      texture(imA,0);texture(lipImage||imB,1,!!lipImage);
+      texture(imA,0);texture(lipImage||imB,1);
       if(lipImage){
         if(!lipBuffer){
           lipBuffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,lipBuffer);
