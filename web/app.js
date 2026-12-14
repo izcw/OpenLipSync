@@ -1,4 +1,5 @@
-import {portraitMaterial,closedContour,stage,topology,enamelExposure,captureShare} from './render.js?v=1214.66';
+import {loadProfile,lastFrame,interpolate,sampleSpeech} from './profile.js';
+import {portraitMaterial,closedContour,stage,topology,enamelExposure,captureShare} from './render.js?v=1214.69';
 import {startStream} from './stream.js?v=1214.64';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
@@ -75,11 +76,6 @@ async function operation(status,fn,report=message){
   document.querySelectorAll('aside button,.library button,.library input,.library select,#play,#step,#prevStep').forEach(el=>el.disabled=true);
   try{await fn();}catch(e){resetMetrics();report(e.message,true);}
   finally{busy=false;document.querySelectorAll('aside button,.library button,.library input,.library select,#play,#step,#prevStep').forEach(el=>el.disabled=false);updateUpload();}
-}
-function lastFrame(times,t){
-  let lo=0,hi=times.length;
-  while(lo<hi){const mid=(lo+hi)>>>1;if(times[mid]<=t)lo=mid+1;else hi=mid;}
-  return Math.max(0,lo-1);
 }
 const people=new Map([['ayang',{name:'阿央',labels:'自然闭口 自然微张 AH-啊 EE-衣 OO-乌 OH-哦 F-唇齿 M-闭合 S-咝音露齿 L-舌尖上抬'.split(' ')}]]);
 const actions=new Map();
@@ -245,10 +241,7 @@ async function character(id,details,add=false){
     else if(next.length<maxPeople)next.push(id);
     else throw Error('请先选择要替换的自定义人物。');
   }
-  const data=await json('/data/'+id+'/profile.json');
-  const loaded=await Promise.all(data.map(async s=>{
-    const image=new Image();image.src='/data/'+id+'/'+s.file;await image.decode();return {...s,image};
-  }));
+  const loaded=await loadProfile('/data/'+id+'/profile.json');
   if(id==='ayang'){
     // Profile silhouette from the side reference, sampled every two image
     // pixels above the nasal base. The frontal mouth is about 29 px wide.
@@ -663,15 +656,6 @@ $('prevStep').onclick=()=>stepFrame(-1);$('step').onclick=()=>stepFrame(1);
 $('time').oninput=e=>{if(track&&Number.isFinite(media.duration)){if(selected)stopDemo();if(media===ref)referenceIdle=false;media.currentTime=Number(e.target.value)*media.duration;dirty=true;}};
 
 new ResizeObserver(()=>dirty=true).observe($('mesh'));
-function interpolate(a,b,weight){
-  if(!a||!b||weight<=0)return a;
-  const blend=(p,q)=>p.map((v,j)=>v+(q[j]-v)*weight);
-  return {...a,guideGap:Number.isFinite(a.guideGap)&&Number.isFinite(b.guideGap)?a.guideGap+(b.guideGap-a.guideGap)*weight:a.guideGap,
-    guideLips:a.guideLips&&b.guideLips?blend(a.guideLips,b.guideLips):a.guideLips,
-    expression:a.expression&&b.expression?blend(a.expression,b.expression):a.expression,tissue:a.tissue&&b.tissue?a.tissue.map((p,i)=>blend(p,b.tissue[i])):a.tissue,
-    tongue:a.tongue&&b.tongue?blend(a.tongue,b.tongue):a.tongue,p:a.p.map((p,i)=>blend(p,b.p[i])),r:blend(a.r,b.r),
-    origin:blend(a.origin,b.origin),scale:a.scale+(b.scale-a.scale)*weight};
-}
 for(const player of [ref,audio])player.addEventListener('ended',()=>{dirty=true;});
 let lastResting=false,lastClockTime,lastClockDuration;
 function setDisabled(id,value){
@@ -737,20 +721,7 @@ function update(now=0){
       target={...pose,width:image.videoWidth||image.width,height:image.videoHeight||image.height,image};
     }
 
-    const span=track.times[i+1]-track.times[i],frac=span>0&&span<=100?Math.max(0,Math.min(1,(t*1000-track.times[i])/span)):0;
-    const sourceFrame=track.frames[i];
-    let f=videoFrame?sourceFrame:interpolate(sourceFrame,track.frames[i+1],frac);
-    // Use only already buffered speech. Never delay playback or change
-    // contact timing to anticipate the next tongue and rounding gesture.
-    if(speech&&f){
-      const future=track.frames[i+2];
-      if(future&&track.times[i+2]-track.times[i]<=85){
-        if(f===sourceFrame)f={...f};
-        if(f.tongue&&future.tongue)f.tongue=f.tongue.map((v,k)=>v+.16*(future.tongue[k]-v));
-        if(f.guideLips&&future.guideLips)f.guideLips=f.guideLips.map((v,k)=>
-          k===2?v+.2*(future.guideLips[k]-v):v);
-      }
-    }
+    const f=videoFrame?track.frames[i]:sampleSpeech(track,i,t*1000);
     const demo=inspectedGesture(now);
     const silent=speech&&f?.p.every((point,j)=>point.every((v,k)=>Math.abs(v-track.neutral[j][k])<1e-6));
     const referencePose=videoFrame?f:reference?.frames[lastFrame(reference.times,(referencePTS??ref.currentTime)*1000+.5)];

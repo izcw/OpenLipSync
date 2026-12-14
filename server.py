@@ -43,7 +43,7 @@ PORT = 18779
 KEY = os.environ.pop('MINIMAX_API_KEY','')
 LOCK = threading.Lock()
 SPEECH_LOCK = threading.Lock()
-app = FastAPI(docs_url=None,redoc_url=None)
+app = FastAPI(version="1.0.0",docs_url=None,redoc_url=None)
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=['localhost','127.0.0.1'])
 BASELINES = {name: LIB/(name+'.mp4') for name in ['dh-mini','gan','wav','muse']}
 BASELINES['latent'] = LIB/'latent.mp4'

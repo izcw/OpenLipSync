@@ -984,7 +984,7 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
   }
 }
 export function stage(meshCanvas,actorCanvas,invalidate){
-  const mesh=webgl(meshCanvas,true),actor=webgl(actorCanvas);
+  const mesh=meshCanvas&&webgl(meshCanvas,true),actor=webgl(actorCanvas);
   let yaw=0,pitch=0,zoom=1,drag=null;
   const cachedUV=new WeakMap(),specimenUV=new WeakMap(),specimens=new WeakMap();
   const surface=new Float32Array(topology.vertices*7),view=new Float32Array(surface.length);
@@ -1114,21 +1114,23 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       const span=Math.hypot(dx,dy);
       return Math.abs(dx*ly-dy*lx)>Math.max(span,span*span*.035);
   }
-  meshCanvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];meshCanvas.setPointerCapture(e.pointerId);};
-  meshCanvas.onpointerup=meshCanvas.onpointercancel=()=>{drag=null;};
-  meshCanvas.onpointermove=e=>{
-    if(!drag)return;
-    yaw-=(e.clientX-drag[0])*.012;pitch=clip(pitch+(e.clientY-drag[1])*.012,-1.5,1.5);
-    drag=[e.clientX,e.clientY];invalidate();
-  };
-  meshCanvas.addEventListener('wheel',e=>{e.preventDefault();zoom=clip(zoom*Math.exp(-e.deltaY*.001),.45,3);invalidate();},{passive:false});
+  if(meshCanvas){
+    meshCanvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];meshCanvas.setPointerCapture(e.pointerId);};
+    meshCanvas.onpointerup=meshCanvas.onpointercancel=()=>{drag=null;};
+    meshCanvas.onpointermove=e=>{
+      if(!drag)return;
+      yaw-=(e.clientX-drag[0])*.012;pitch=clip(pitch+(e.clientY-drag[1])*.012,-1.5,1.5);
+      drag=[e.clientX,e.clientY];invalidate();
+    };
+    meshCanvas.addEventListener('wheel',e=>{e.preventDefault();zoom=clip(zoom*Math.exp(-e.deltaY*.001),.45,3);invalidate();},{passive:false});
+  }
   return {
     reset(){yaw=pitch=0;zoom=1;invalidate();},
     draw(frame,neutral,samples,follow,action,cutaway=false,wire=false,inspectTongue=null,showSkin=true,sectioned=false,inspectLips=null,resting=false,tissues=false,tongueGrid=true,referenceVideo=false,language="zh-CN",exposure=null,quality="balanced"){
 
       const s=action||samples[0];
-      mesh.clear([.067,.067,.067]);actor.clear([.93,.93,.93],s);
-      drawFloor();
+      if(mesh){mesh.clear([.067,.067,.067]);drawFloor();}
+      actor.clear([.93,.93,.93],s);
 
       actor.vertices([[0,0],[1,0],[0,1],[1,1]].flatMap(u=>[...pos(u),...u,...u]));
       actor.draw(quad,[1,1,1],s.image);
@@ -1139,7 +1141,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       }
       if(!frame)return;
       const lowerShare=1-frameShare(frame.p,neutral,frame);
-      const pts=frame.p, aspect=meshCanvas.width/meshCanvas.height;
+      const pts=frame.p, aspect=mesh?meshCanvas.width/meshCanvas.height:1;
       const base=s.p?s:samples[0];
       let dst;
       if(resting)dst=closedContour(base.p);
@@ -1322,6 +1324,15 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         pts.every((p,i)=>p.every((v,k)=>Math.abs(v-neutral[i][k])<1e-6)));
       const rig={material,lips:meshLips,resting,lipsAtRest,tissue,expression,aperture:meshGap,
         rounding,dental,mouthOrigin,mouthWidth,jaw:inspectionGap,tongue,demoLight};
+      // Compress wide openings in portrait space around the same anchor
+      // for lips, lining and teeth. Keep the resting texture at native scale.
+      if(referenceVideo&&!resting){
+        const weight=smoothStep(clip((meshGap-.10)/.24,0,1));
+        const scale=1-weight*(.075+.045*clip(rounding,0,1));
+        rig.lips=meshLips.map(p=>p.map((v,k)=>mouthOrigin[k]+(v-mouthOrigin[k])*scale));
+        rig.mouthWidth*=scale;
+      }
+      if(!mesh)return compose(s,rig);
       const visibleInterior=inspectLips?inspectLips[0]>.001:!resting;
       const bounds=specimen.rim;
       const rim=showSkin&&(!cutaway||wire)?{x:centerTarget[0]+bounds.x*mouthWidth,
@@ -1402,14 +1413,6 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         mesh.draw(lines,lipWireColor,null,null,0,true);
         mesh.draw(nodes,[.64,.83,.77],null,null,0,false,false,false,1.8);
         mesh.depth(false);
-      }
-      // Compress wide openings in portrait space around the same anchor
-      // for lips, lining and teeth. Keep the resting texture at native scale.
-      if(referenceVideo&&!resting){
-        const weight=smoothStep(clip((meshGap-.10)/.24,0,1));
-        const scale=1-weight*(.075+.045*clip(rounding,0,1));
-        rig.lips=meshLips.map(p=>p.map((v,k)=>mouthOrigin[k]+(v-mouthOrigin[k])*scale));
-        rig.mouthWidth*=scale;
       }
       return compose(s,rig);
     }
