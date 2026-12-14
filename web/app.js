@@ -1,4 +1,4 @@
-import {portraitMaterial,closedContour,stage,topology,enamelExposure,captureShare} from './render.js?v=1214.65';
+import {portraitMaterial,closedContour,stage,topology,enamelExposure,captureShare} from './render.js?v=1214.66';
 import {startStream} from './stream.js?v=1214.64';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
@@ -26,6 +26,7 @@ function resetMetrics(start=false){
 const actionFrame=document.createElement('canvas'),actionPixels=actionFrame.getContext('2d');
 let referencePTS=null;
 let referenceIdle=true;
+ref.addEventListener('seeked',()=>{dirty=true;});
 ref.addEventListener('play',()=>{referenceIdle=false;dirty=true;});
 ref.addEventListener('seeking',()=>{if(ref.currentTime>0){referenceIdle=false;dirty=true;}});
 if(ref.requestVideoFrameCallback){
@@ -621,8 +622,11 @@ action.onseeked=()=>{
 };
 function trace(f){
   const c=$('traceCanvas');
-  c.width=Math.round(c.clientWidth*devicePixelRatio);c.height=Math.round(c.clientHeight*devicePixelRatio);
+  const cw=Math.round(c.clientWidth*devicePixelRatio),ch=Math.round(c.clientHeight*devicePixelRatio);
+  if(c.width!==cw)c.width=cw;
+  if(c.height!==ch)c.height=ch;
   const ctx=c.getContext('2d');
+  ctx.clearRect(0,0,cw,ch);
   if(!$('trace').checked||!f||f.occluded||!ref.videoWidth||speech)return;
   const s=Math.min(c.width/ref.videoWidth,c.height/ref.videoHeight);
   const w=s*ref.videoWidth,h=s*ref.videoHeight;
@@ -669,23 +673,35 @@ function interpolate(a,b,weight){
     origin:blend(a.origin,b.origin),scale:a.scale+(b.scale-a.scale)*weight};
 }
 for(const player of [ref,audio])player.addEventListener('ended',()=>{dirty=true;});
-let lastResting=false;
+let lastResting=false,lastClockTime,lastClockDuration;
+function setDisabled(id,value){
+  const control=$(id);
+  if(control.disabled!==value)control.disabled=value;
+}
+function setLabel(id,value){
+  const label=$(id);
+  if(label.textContent!==value)label.textContent=value;
+}
 function update(now=0){
   requestAnimationFrame(update);
   const live=liveClock!==null&&media===liveClock;
-  for(const id of ['prevStep','step','time','play'])$(id).disabled=busy||live;
-  if(!track?.frames.length||!profile)return;
+  setDisabled('time',busy||live);
+  setDisabled('play',busy||live);
+  if(!track?.frames.length||!profile){
+    setDisabled('prevStep',busy||live);
+    setDisabled('step',busy||live);
+    return;
+  }
   const t=media.currentTime||0,videoFrame=!speech&&media===ref;
   const presentedTime=videoFrame?(referencePTS??t):t;
   const i=lastFrame(track.times,presentedTime*1000+.5);
-  $('prevStep').disabled=busy||live||i===0;
-  $('step').disabled=busy||live||i===track.times.length-1;
-  let target=null;
+  setDisabled('prevStep',busy||live||i===0);
+  setDisabled('step',busy||live||i===track.times.length-1);
   if(actionTrack&&Number.isFinite(action.duration)&&action.duration>0){
     if(action.readyState>=2&&!action.seeking){
       const when=presentedTime%action.duration;
       if(media.paused||busy){
-        action.pause();
+        if(!action.paused)action.pause();
         const times=actionTrack.times,index=lastFrame(times,when*1000+.5);
         const seek=(times[index]+(times[index+1]??action.duration*1000))/2000;
         if(lastFrame(times,(actionPTS??action.currentTime)*1000+.5)!==index&&
@@ -702,20 +718,25 @@ function update(now=0){
         if(action.paused)action.play().catch(()=>{});
       }
     }
-  }else action.pause();
-  // During seeks and loop buffering, keep the last complete RGBA frame
-  // and its matching pose instead of falling back to a JPEG sample.
-  if(actionTrack&&(actionPTS!==null||action.readyState>=2)){
-    // Sample the landmarks and the portrait pixels from the same presented
-    // frame, including seeks, pauses and wraparound at the end of the clip.
-    const stamp=actionPTS??action.currentTime;
-    const pose=actionTrack.frames[lastFrame(actionTrack.times,stamp*1000+.5)];
-    const image=actionPTS===null?action:actionFrame;
-    target={...pose,width:image.videoWidth||image.width,height:image.videoHeight||image.height,image};
-  }
+  }else if(!action.paused)action.pause();
   const resting=Boolean(media.ended || (media.paused && (videoFrame?referenceIdle:live||t<.001)));
-  if(i!==previous||dirty||!media.paused||releaseStart!==null||!voice.paused||resting!==lastResting){
+  // Video callbacks mark both presented frames dirty. Keep the previous
+  // WebGL buffers between frames, but interpolate speech on every RAF.
+  const decodedClock=videoFrame&&referencePTS!==null&&(!actionTrack||actionPTS!==null);
+  if(i!==previous||dirty||(!media.paused&&!decodedClock)||releaseStart!==null||!voice.paused||resting!==lastResting){
     lastResting=resting;
+    let target=null;
+    // During seeks and loop buffering, keep the last complete RGBA frame
+    // and its matching pose instead of falling back to a JPEG sample.
+    if(actionTrack&&(actionPTS!==null||action.readyState>=2)){
+      // Sample the landmarks and the portrait pixels from the same presented
+      // frame, including seeks, pauses and wraparound at the end of the clip.
+      const stamp=actionPTS??action.currentTime;
+      const pose=actionTrack.frames[lastFrame(actionTrack.times,stamp*1000+.5)];
+      const image=actionPTS===null?action:actionFrame;
+      target={...pose,width:image.videoWidth||image.width,height:image.videoHeight||image.height,image};
+    }
+
     const span=track.times[i+1]-track.times[i],frac=span>0&&span<=100?Math.max(0,Math.min(1,(t*1000-track.times[i])/span)):0;
     const sourceFrame=track.frames[i];
     let f=videoFrame?sourceFrame:interpolate(sourceFrame,track.frames[i+1],frac);
@@ -770,9 +791,13 @@ function update(now=0){
     }
   }
   const duration=Number.isFinite(media.duration)?media.duration:track.times.at(-1)/1000;
-  $('clock').textContent=durationLabel(t*1000)+' / '+durationLabel(duration*1000);
-  $('clock').dataset.seconds=t;$('time').value=duration?t/duration:0;
-  $('play').textContent=media.paused?'播放':'暂停';
+  if(t!==lastClockTime||duration!==lastClockDuration){
+    lastClockTime=t;lastClockDuration=duration;
+    setLabel('clock',durationLabel(t*1000)+' / '+durationLabel(duration*1000));
+    $('clock').dataset.seconds=t;
+    $('time').value=duration?t/duration:0;
+  }
+  setLabel('play',media.paused?'播放':'暂停');
 }
 update();
 switchLanguage($('zhTab'));

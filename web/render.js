@@ -821,7 +821,10 @@ const ringProfile=Array.from({length:totalRings},(_,j)=>{
   const back=j>LAYERS,skin=j>LIP&&!back;
   const ringT=back?1-(j-LAYERS)/(BACK+1):skin?(j-LIP)/(LAYERS-LIP):j/LIP;
   const t=skin?ringT:smoothStep(ringT);
-  return {back,skin,ringT,t,section:skin?0:Math.sin(Math.PI*ringT),
+  return {back,skin,ringT,t,fade:back?innerLipFade(ringT):0,strip:lipStrip(ringT,back),
+    rimLight:.85+.15*smoothStep(clip(ringT/.45,0,1)),
+    arc:back&&ringT<returnEnd?Math.sin(Math.PI*returnEnd)*Math.sin(Math.PI*.5*ringT/returnEnd):0,
+    section:skin?0:Math.sin(Math.PI*ringT),
     envelope:skin?(1-t)**2:1,spread:skin?t*(1-t)**2:0,
     portraitOpacity:skin?1-smoothStep(clip((t-.32)/.68,0,1)):1,
     portraitSpread:skin?1.95*t*(1-t):0};
@@ -873,8 +876,9 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
       muscle[1]+=size*cheek*.10*(expression[2+sideIndex]-expression[sideIndex]);
       muscle[2]+=size*cheek*(.09*expression[4+sideIndex]-.13*expression[9]);
     }
+    for(let k=0;k<3;k++)muscle[k]=clip(muscle[k],-.12*size,.12*size);
     for(let j=0;j<ringCount;j++){
-      const {skin,back,ringT,t,section,envelope,spread,portraitOpacity,portraitSpread}=ringProfile[j];
+      const {skin,back,ringT,t,section,arc,fade,strip,rimLight,envelope,spread,portraitOpacity,portraitSpread}=ringProfile[j];
       // The portrait samples the actor's own skin. Keep it opaque through
       // the active region and pin the nose base sooner than the lower jaw.
       const mobility=portrait?portraitSpread*(1-.68*Math.max(0,-vertical)):spread;
@@ -918,7 +922,7 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
       let lipX,lipY;
       for(let k=0;k<3;k++){
         const border=rim&&k<2?outer[k]:base[k];
-        let v=skin?outer[k]+(border+margin[k]-outer[k])*t+clip(muscle[k],-.12*size,.12*size)*mobility:
+        let v=skin?outer[k]+(border+margin[k]-outer[k])*t+muscle[k]*mobility:
           inner[k]+(outer[k]-inner[k])*t;
         if(!skin&&ringCount===totalRings&&!textureUV){
           // Carry the crest into the opening on both surfaces. The larger
@@ -938,7 +942,6 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
           if(back&&ringT<returnEnd){
             // Ease into the inner wall with a quarter-ellipse. Match the
             // original depth at the shared vestibule ring.
-            const arc=Math.sin(Math.PI*returnEnd)*Math.sin(Math.PI*.5*ringT/returnEnd);
             v+=(arc-section)*rearDepth*lobe;
           }
           // Round the visible shoulder of the lip before it turns inward.
@@ -953,21 +956,20 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
         if(k===2&&nasalWeight)v+=(c[2]+size*nasalZ-v)*nasalWeight;
         if(textureUV&&rim&&!skin&&k<2){
           // Continue the same strip of vermilion over the crest into the mouth.
-          const strip=lipStrip(ringT,back);
           v=inner[k]+(outer[k]-inner[k])*strip;
         }
         if(textureUV&&k===1)v+=size*crop;
-        for(let d=0;d<3;d++)out[offset+d]+=v*axes[k][d];
+        const axis=axes[k];
+        out[offset]+=v*axis[0];out[offset+1]+=v*axis[1];out[offset+2]+=v*axis[2];
       }
       if(material){
         out[offset+3]=material[(j*N+i)*2];out[offset+4]=material[(j*N+i)*2+1];
         out[offset+5]=portrait?portraitOpacity:envelope;
         // Both surfaces meet at the same value and tangent at the wet line.
-        const rimLight=.85+.15*smoothStep(clip(ringT/.45,0,1));
         if(back){
-          out[offset+5]=1-innerLipFade(ringT);
+          out[offset+5]=1-fade;
           const seamLight=lipRoll?1-(lower?.39:.30)*lipRoll*lobe:.85;
-          out[offset+6]=seamLight*(1-.32*innerLipFade(ringT));
+          out[offset+6]=seamLight*(1-.32*fade);
         }else if(lipRoll&&!skin){
           // Light rolls over the lower lip and falls away into the wet line.
           // Both the light and the displacement fade out at the commissures.
