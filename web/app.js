@@ -1,5 +1,5 @@
-import {stage,topology,enamelExposure} from './render.js?v=1214.18';
-import {startStream} from './stream.js?v=1214.18';
+import {stage,topology,enamelExposure} from './render.js?v=1214.21';
+import {startStream} from './stream.js?v=1214.21';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');
 let track,reference,referenceId,profile,media=ref,speech=false,dirty=true,previous=-1,busy=false;
@@ -65,6 +65,19 @@ function lastFrame(times,t){
 }
 const people=new Map([['ayang',{name:'阿央',labels:'自然闭口 自然微张 AH-啊 EE-衣 OO-乌 OH-哦 F-唇齿 M-闭合 S-咝音露齿 L-舌尖上抬'.split(' ')}]]);
 const actions=new Map();
+const longClips={
+  longZh:['06ce0f1b6bd0a6d6fbf3187f12573f75','普通话 · 同一讲者五段合辑 · 00:56'],
+  longYue:['90597a5b2fcb8f2ab1c59a01dc97dde4','粤语 · 连续发言 · 01:56']
+};
+for(const [key,[id,label]] of Object.entries(longClips)){
+  const button=$(key);
+  button.title=label;
+  button.onclick=()=>operation('载入长视频…',()=>setReference(id,label));
+  fetch('/data/'+id+'/clip.mp4',{headers:{Range:'bytes=0-0'}}).then(response=>{
+    button.hidden=!response.ok;
+    return response.body?.cancel();
+  }).catch(()=>{button.hidden=true});
+}
 for(const [key,map] of [['rigPeople',people],['rigActions',actions]]){
   try{
     for(const [id,entry] of JSON.parse(localStorage.getItem(key)||'[]')){
@@ -77,7 +90,7 @@ function remember(key,map){
 }
 function refreshActions(){
   const list=$('referenceList');
-  const presets={demo:'demo',star:'xingyun',presenter:$('presenter').dataset.source};
+  const presets={demo:'demo',star:'xingyun',presenter:$('presenter').dataset.source,longZh:longClips.longZh[0],longYue:longClips.longYue[0]};
   const uploaded=!!referenceId&&!Object.values(presets).includes(referenceId);
   for(const [button,id] of Object.entries(presets))$(button).setAttribute('aria-pressed',String(!!id&&id===referenceId));
   $('upload').parentElement.classList.toggle('current',uploaded);
@@ -138,7 +151,7 @@ async function character(id,details){
     if(loaded[0].nasalSurface)loaded[0].nasalSurface.profile={
       step:2/29,baseBehindLip:1/29,relief:[0,3,6,7,7,6,4,3,1,0,0].map(px=>px/29)
     };
-    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.18',import.meta.url);
+    const lips=new Image();lips.src=new URL('./materials/ayang-front.png?v=1214.21',import.meta.url);
     await lips.decode();loaded[0].meshLipImage=lips;
   }
   profile=loaded;profileId=id;localStorage.setItem('rigProfile',id);dirty=true;
@@ -161,7 +174,7 @@ async function setReference(id,label){
   localStorage.setItem('rigReference',JSON.stringify([id,label]));
   if(/^[0-9a-f]{32}$/.test(id)){actions.set(id,{name:label});remember('rigActions',actions)}
   refreshActions();
-  const cues={asr:'按原声识别的普通话驱动舌位',transcript:'按校对台词驱动舌位',
+  const cues={visual:'粤语原声 · 舌位按嘴型估算',asr:'按原声识别的普通话驱动舌位',transcript:'按校对台词驱动舌位',
     unavailable:'原声识别未完成，可填写台词对齐舌位','no-speech':'未识别到语音'};
   syncMode();message('视频轨迹已就绪 · '+(cues[data.tongueSource]||'无原声，舌位仅按口形估算'));
 }
@@ -278,7 +291,7 @@ followMode.onchange=()=>{
 };
 const examples=new Map(), phoneGroups=new Map();
 const voice=$('demoVoice');
-import {prepareDemo,articulate} from './demo.js?v=1214.18';
+import {prepareDemo,articulate} from './demo.js?v=1214.21';
 const slow=$('slowDemo');
 slow.onchange=()=>{
   voice.playbackRate=slow.checked?.65:1;
@@ -381,7 +394,7 @@ function syncViewCards(){
   $('sectioned').disabled=!anatomy;
   $('tissues').disabled=!anatomy;
   $('tissues').closest('label').title=(anatomy?'':'打开口腔解剖后可查看。')+'红色为颊肌，浅黄色为面神经颊支的示意走向。';
-  $('tissueKey').hidden=!anatomy||!$('tissues').checked;dirty=true;
+  dirty=true;
 }
 const viewIds=['cutaway','wire','skin','sectioned','tongueGrid','tissues'];
 const viewKey='mouthRig.view.v1';

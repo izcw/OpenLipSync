@@ -1,5 +1,5 @@
 // Two observed contours, with smooth interpolation between the measured anchors.
-import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.18';
+import {oralRenderer,oralVertices,incisalMidpoint,restingBite,upperLabialFace,upperIncisalEdge,crownLimit} from './anatomy.js?v=1214.20';
 const N=288, LIP=20, LAYERS=44, BACK=19;
 const totalRings=LAYERS+1+BACK;
 const mix = (a,b,t) => a.map((v,k)=>v+(b[k]-v)*t);
@@ -1150,7 +1150,16 @@ export function stage(meshCanvas,actorCanvas,invalidate){
       }
       // Inspection uses the selected articulation even when the reference
       // video is paused on a completely different vowel.
-      const anatomical=p=>projectMesh([p[0],p[1]-.07,p[2]-.63]);
+      // Show the bite in a shared moving frame. The shader already rotates
+      // the mandible; counter-rotate the entire specimen about that same
+      // hinge so arches, palate, tongue and lip wire retain their contacts.
+      const upperShare=.38-.10*smoothStep(clip(inspectionGap/.32,0,1))
+        -.035*Math.max(0,rounding);
+      const tilt=-upperShare*Math.atan(inspectionGap/.68);
+      const cs=Math.cos(tilt),sn=Math.sin(tilt);
+      const anatomical=([x,y,z])=>projectMesh([x,
+        cs*(y+.05)-sn*(z-.78)-.12,
+        sn*(y+.05)+cs*(z-.78)+.15]);
       if(cutaway||visibleInterior)mesh.oral(cutaway?anatomical:p=>projectMesh(p.map((v,j)=>v+origin[j])),inspectionGap,
         rig.tongue,1,tongueGrid,cutaway,cutaway&&sectioned,tissues,null,demoLight);
       mesh.mask(0);
