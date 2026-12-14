@@ -634,10 +634,10 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
         const border=rim&&k<2?outer[k]:base[k];
         let v=skin?outer[k]+(border+margin[k]-outer[k])*t+clip(muscle[k],-.12*size,.12*size)*spread:
           inner[k]+(outer[k]-inner[k])*t;
-        if(!skin&&!back&&lipRoll){
+        if(!skin&&lipRoll){
           // The in-plane roll must taper in the same coordinate as the
           // contour interpolation, or the last lip rings overshoot the rim.
-          if(k===1)v+=vertical*Math.min(size*.020,.16*Math.abs(outer[1]-inner[1]))*
+          if(k===1&&!back)v+=vertical*Math.min(size*.020,.16*Math.abs(outer[1]-inner[1]))*
             lipRoll*(4*t*(1-t))*lobe*(.50+rounding)*pad;
           if(k===2)v-=size*.038*lipRoll*rounding*lobe*lobe*(1-t);
         }
@@ -656,13 +656,16 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
         out[offset+5]=envelope;
         // Both surfaces meet at the same value and tangent at the wet line.
         const rimLight=.85+.15*smoothStep(clip(ringT/.45,0,1));
-        if(lipRoll&&!skin&&!back){
+        if(back){
+          const seamLight=lipRoll?1-(lower?.21:.28)*lipRoll*lobe:.85;
+          out[offset+6]=seamLight*(1-.47*smoothStep(clip(ringT/.56,0,1)));
+        }else if(lipRoll&&!skin){
           // Light rolls over the lower lip and falls away into the wet line.
           // Both the light and the displacement fade out at the commissures.
           const rollLight=(lower?.14:.055)*section*pad*(1+.55*rounding)-
             (lower?.21:.28)*(1-smoothStep(clip(ringT/.52,0,1)));
           out[offset+6]=1+rollLight*lipRoll*lobe;
-        }else out[offset+6]=skin?1:back?rimLight-.20*section:rimLight-.035*section;
+        }else out[offset+6]=skin?1:rimLight-.035*section;
       }
     }
   }
@@ -687,8 +690,13 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         const ly=edge[1]+(.045+(y<0?.31:.30+gap*(1-t))*y*radius-edge[1])*flare;
         const lz=edge[2]+z;
         const k=(j*N+i)*7;
-        for(let d=0;d<3;d++)lining[k+d]=j===0&&d<2?boundary[i*7+d]:
-          center[d]+axes[0][d]*lx+axes[1][d]*ly+axes[2][d]*lz;
+        // Attach the vestibule partway around the rounded inner lip.
+        const attachment=renderer===mesh?(LAYERS+BACK-4)*N:0;
+        for(let d=0;d<3;d++){
+          const attach=j===0&&(attachment||d<2);
+          lining[k+d]=attach?boundary[(attachment+i)*7+d]:
+            center[d]+axes[0][d]*lx+axes[1][d]*ly+axes[2][d]*lz;
+        }
         lining[k+6]=tone;
       }
     }
@@ -844,7 +852,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         mesh.draw(specimenBands[2],[.59,.34,.35]);
         mesh.vertices(view);mesh.depth(true);mesh.offset(wire);
         const lipImage=identity.meshLipImage;
-        if(!showSkin)mesh.draw(backShell,[.49,.23,.24],null,null,0,false,false,true);
+        mesh.draw(backShell,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
         mesh.draw(lipSurface,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
         if(showSkin)mesh.draw(skinSurface,[1,1,1],identity.image);
         mesh.offset(false);
@@ -862,6 +870,8 @@ export function stage(meshCanvas,actorCanvas,invalidate){
           // The stencil already excludes the side and the solid back face.
           // Draw the oral contents inside this visible anterior opening.
           mesh.clearDepth();
+          // Keep the rounded return of the lip in front of the vestibule.
+          mesh.draw(backShell,[1,1,1],identity.image,identity.image,0,false,false,true,1,lipImage);
           drawLining(mesh,view,meshLips,mouthOrigin,mouthWidth,p=>projectMesh(p.map((v,k)=>v+origin[k])),inspectionGap);
         }
       }
