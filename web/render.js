@@ -309,11 +309,23 @@ function webgl(canvas) {
   const program=gl.createProgram();
   for(const [type,src] of [[gl.VERTEX_SHADER,`
     attribute vec3 pos,lipMap; attribute vec2 uvA,uvB; varying vec2 a,b; varying float depth,feather,lipWeight; uniform float perimeter;uniform mediump float pointSize;varying float tone;
-    void main(){gl_Position=vec4(pos,1.);gl_PointSize=pointSize;tone=uvB.y;a=uvA;b=lipMap.x>0.?lipMap.xy:uvB;lipWeight=lipMap.z;depth=pos.z;feather=perimeter>.5?uvB.x:1.;}`],
+    varying float liningMix;
+    void main(){
+      gl_Position=vec4(pos,1.);
+      gl_PointSize=pointSize;
+      tone=uvB.y;
+      a=uvA;
+      b=lipMap.x>0.?lipMap.xy:uvB;
+      lipWeight=lipMap.z;
+      depth=pos.z;
+      feather=perimeter>.5?uvB.x:1.;
+      liningMix=perimeter>.5?0.:1.-uvB.x;
+    }`],
     [gl.FRAGMENT_SHADER,`precision mediump float;
     varying vec2 a,b; varying float depth,feather,lipWeight; uniform vec3 color;
     varying float tone;uniform float sculpt;uniform mediump float pointSize;uniform float textured,blend;uniform sampler2D texA,texB;
     uniform vec2 opticalStep;
+    varying float liningMix;
     void main(){
     if(opticalStep.x>0.){
       vec3 sum=vec3(0.);
@@ -330,7 +342,10 @@ function webgl(canvas) {
       c+=clamp(dot(fine,vec3(.299,.587,.114)),-.035,.035)*.55*lipWeight;
     }
     if(pointSize>1.&&distance(gl_PointCoord,vec2(.5))>.5)discard;
-    gl_FragColor=vec4(c*mix(1.,tone,sculpt),feather);}`]]){
+    c*=mix(1.,tone,sculpt);
+    if(textured>.5 && sculpt>.5 && liningMix>0.)
+      c=mix(c,vec3(.33,.137,.145)*(.95-.36*depth)*.81,liningMix);
+    gl_FragColor=vec4(c,feather);}`]]){
     const sh=gl.createShader(type); gl.shaderSource(sh,src); gl.compileShader(sh);
     if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));
     gl.attachShader(program,sh);
@@ -641,13 +656,23 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
             lipRoll*(4*t*(1-t))*lobe*(.50+rounding)*pad;
           if(k===2)v-=size*.038*lipRoll*rounding*lobe*lobe*(1-t);
         }
-        if(k===2&&!skin)v+=section*(back?rearDepth:-fullness);
+        if(k===2&&!skin){
+          v+=section*(back?rearDepth:-fullness);
+          // Round the visible shoulder of the lip before it turns inward.
+          if(ringCount===totalRings&&!back&&!textureUV)
+            v-=size*(lower?.023:.014)*lobe*section*(1-t)**2;
+        }
         if(dental&&!skin){
           if(k===0)lipX=(v-dental.origin[0])/size;
           if(k===1)lipY=(v-dental.origin[1])/size;
           if(k===2)v=Math.min(v,dental.origin[2]+size*crownLimit(lipX,lipY,dental.sin,dental.cos));
         }
         if(k===2&&nasalWeight)v+=(c[2]+size*nasalZ-v)*nasalWeight;
+        if(textureUV&&rim&&!skin&&k<2){
+          // Continue the same strip of vermilion over the crest into the mouth.
+          const strip=back?.21*(1-smoothStep(clip(ringT/.42,0,1))):.21+.79*t;
+          v=inner[k]+(outer[k]-inner[k])*strip;
+        }
         if(textureUV&&k===1)v+=size*crop;
         for(let d=0;d<3;d++)out[offset+d]+=v*axes[k][d];
       }
@@ -657,6 +682,7 @@ function fillSurface(out,points,rest,project,material,tissueMotion,expression=nu
         // Both surfaces meet at the same value and tangent at the wet line.
         const rimLight=.85+.15*smoothStep(clip(ringT/.45,0,1));
         if(back){
+          out[offset+5]=1-smoothStep(clip(ringT/.40,0,1));
           const seamLight=lipRoll?1-(lower?.21:.28)*lipRoll*lobe:.85;
           out[offset+6]=seamLight*(1-.47*smoothStep(clip(ringT/.56,0,1)));
         }else if(lipRoll&&!skin){
@@ -691,7 +717,7 @@ export function stage(meshCanvas,actorCanvas,invalidate){
         const lz=edge[2]+z;
         const k=(j*N+i)*7;
         // Attach the vestibule partway around the rounded inner lip.
-        const attachment=renderer===mesh?(LAYERS+BACK-4)*N:0;
+        const attachment=renderer===mesh?(LAYERS+BACK-7)*N:0;
         for(let d=0;d<3;d++){
           const attach=j===0&&(attachment||d<2);
           lining[k+d]=attach?boundary[(attachment+i)*7+d]:
