@@ -220,7 +220,9 @@ export function specimenRim(points: number[][], size: number) {
 }
 function skinMargin(side: number, vertical: number, size: number, specimen: boolean) {
   const horizontal = specimen ? 0.46 : 0.64,
-    height = specimen ? 0.46 : vertical > 0 ? 0.67 : 0.28;
+    // Extend the portrait above the nasal wings. The source UVs and the
+    // deformed surface must use the same border, including in profile.
+    height = specimen ? 0.46 : vertical > 0 ? 0.67 : 0.66;
   return [
     size * horizontal * side,
     size * height * vertical,
@@ -326,6 +328,10 @@ const ringProfile = Array.from({ length: totalRings }, (_, j) => {
     spread: skin ? t * (1 - t) ** 2 : 0,
     portraitOpacity: skin ? 1 - smoothStep(clip((t - 0.32) / 0.68, 0, 1)) : 1,
     portraitSpread: skin ? 1.95 * t * (1 - t) : 0,
+    cheekBlend: skin ? smoothStep(Math.min(1, t / 0.33)) : 0,
+    // Spread the transition across the philtrum. A narrow image-space
+    // clamp compresses several rows of nose shadow into a single pixel.
+    nasalPin: skin ? smoothStep(Math.min(1, t / 0.4)) : 0,
   };
 });
 function projectionAxes(project: Projection, o: number[]) {
@@ -385,6 +391,42 @@ export function fillActorUV(out: Float32Array, sample: Portrait) {
     }
   }
 }
+// Motion along the fold from one nasal wing to the corner of the mouth.
+// Work in the solved head frame. The source can be speech, an isolated sound
+// or video. A moving portrait already includes its own motion in the rest pose.
+function cheekPull(
+  index: number,
+  corner: number[],
+  upper: number[],
+  jaw: number[],
+  size: number,
+  tissue: number[] | undefined,
+  expression: number[] | null,
+) {
+  const sign = index ? 1 : -1;
+  const lift = (expression?.[index] ?? 0) - (expression?.[index + 2] ?? 0);
+  const dimple = expression?.[index + 4] ?? 0;
+  const puff = expression?.[9] ?? 0;
+  // Approximate the travel of the cheek landmarks relative to the nose.
+  // Jaw release tensions the cheek sideways, but does not drag it down.
+  let x = 0.55 * corner[0] + sign * (0.046 * jaw[1] - 0.095 * upper[1]);
+  let y = 0.57 * corner[1] + 0.16 * upper[1] + 0.05 * jaw[1];
+  let z = 0.31 * corner[2] - 0.058 * jaw[1];
+  if (tissue) {
+    x += 0.25 * (size * tissue[0] * 0.58 - x);
+    y += 0.25 * (size * tissue[1] * 0.58 - y);
+    z += 0.2 * (size * tissue[2] * 0.36 - z);
+  }
+  const limit = 0.076 * size;
+  return {
+    // A broad change in relief as the cheek tightens, not a painted crease.
+    tension: clip((sign * x - 1.15 * y + 0.095 * (jaw[1] - upper[1])) / (0.067 * size), -0.55, 1),
+    x: clip(x + sign * size * (0.02 * dimple + 0.016 * puff), -limit, limit),
+    y: clip(y - 0.036 * size * lift, -limit, limit),
+    z: clip(z - size * (0.034 * lift + 0.058 * puff), -limit, limit),
+  };
+}
+
 // Sample the cubic contours once per angular column. Project directly into the reusable GPU upload.
 // Front and rear surfaces share their boundary vertices. The outer skin patch
 // follows cheek pull, perioral compression and jaw descent, with a fixed border.
@@ -422,6 +464,9 @@ export function fillSurface(
   const portrait = ringCount === LAYERS + 1;
   const corners = [diff(points[0], rest[0]), diff(points[10], rest[10])];
   const purse = clip(1 - width(points) / size, -0.3, 0.32);
+  const pulls = corners.map((corner, i) =>
+    cheekPull(i, corner, upper, jaw, size, tissueMotion?.[i], expression),
+  );
   for (let i = 0; i < N; i++) {
     const inner = curve(points, i, 20),
       outer = curve(points, i, 0),
@@ -469,6 +514,11 @@ export function fillSurface(
     const mx = border[0] + margin[0] - outer[0],
       my = border[1] + margin[1] - outer[1],
       mz = base[2] + margin[2] - outer[2];
+    const pull = pulls[side < 0 ? 0 : 1];
+    const restX = (base[0] - c[0]) / size,
+      restY = (base[1] - c[1]) / size;
+    const spanX = (border[0] + margin[0] - base[0]) / size;
+    const spanY = (border[1] + margin[1] - base[1]) / size;
     const mobilityY = 1 - 0.68 * Math.max(0, -vertical);
     const rollY = vertical * Math.min(size * 0.02, 0.16 * Math.abs(dy)) * lipRoll;
     const rollZ = size * 0.038 * lipRoll * rounding * lobe * lobe;
@@ -490,6 +540,8 @@ export function fillSurface(
         spread,
         portraitOpacity,
         portraitSpread,
+        cheekBlend,
+        nasalPin,
       } = ringProfile[j];
       // The portrait samples the actor's own skin. Keep it opaque through
       // the active region and pin the nose base sooner than the lower jaw.
@@ -538,10 +590,33 @@ export function fillSurface(
       // Keep per-axis effects explicit. The dental constraint needs X and
       // Y after lip roll, but before any texture-only remapping.
       let x: number, y: number, z: number;
+      let cheekLight = 1;
       if (skin) {
         x = outer[0] + mx * t + muscle[0] * mobility;
         y = outer[1] + my * t + muscle[1] * mobility;
         z = outer[2] + mz * t + muscle[2] * mobility;
+        if (!textureUV && vertical < 0.48 && t < 1) {
+          const u = Math.abs(restX + spanX * t),
+            v = restY + spanY * t;
+          // Oblique support in resting mouth widths. Fade the independent
+          // left/right pulls to zero at the midline and the fixed perimeter.
+          const center = 0.34 + 0.78 * (v + 0.36);
+          const sideWeight = smoothStep(clip((u - 0.19) / 0.23, 0, 1));
+          const cheekWeight =
+            cheekBlend *
+            sideWeight *
+            smoothStep(clip((0.13 - v) / 0.22, 0, 1)) *
+            smoothStep(clip(1 - ((u - center) / 0.43) ** 2 - ((v + 0.21) / 0.47) ** 2, 0, 1));
+          const pin = nasalPin * (1 - sideWeight) * smoothStep(clip(-vertical / 0.5, 0, 1));
+          const travel = (1 - t) * cheekWeight;
+          const weight = cheekWeight + pin;
+          cheekLight += 0.05 * travel * lipRoll * pull.tension * clip((u - center) / 0.16, -1, 1);
+          // Blend towards the target displacement, never add the full
+          // motion on top of the lip warp. This also pins the nasal tip.
+          x += pull.x * travel - ((outer[0] - base[0]) * (1 - t) + muscle[0] * mobility) * weight;
+          y += pull.y * travel - ((outer[1] - base[1]) * (1 - t) + muscle[1] * mobility) * weight;
+          z += pull.z * travel - ((outer[2] - base[2]) * (1 - t) + muscle[2] * mobility) * weight;
+        }
         if (nasalWeight) z += (c[2] + size * nasalZ - z) * nasalWeight;
       } else {
         x = inner[0] + dx * t;
@@ -588,8 +663,12 @@ export function fillSurface(
           const rollLight =
             (lower ? 0.14 : 0.055) * section * pad * (1 + 0.55 * rounding) -
             shadow * (1 - smoothStep(clip(ringT / (specimen ? 0.55 : 0.52), 0, 1)));
-          out[offset + 6] = 1 + rollLight * lipRoll * lobe;
-        } else out[offset + 6] = skin ? 1 : rimLight - 0.035 * section;
+          // Portraits already carry photographed highlights. Compress the
+          // added crest only, retaining the wet-line shadow, cheek relief
+          // and full inspection lighting. A tight pucker catches less light.
+          const lift = portrait && rollLight > 0 ? rollLight / (1 + 15 * rollLight) : rollLight;
+          out[offset + 6] = 1 + lift * lipRoll * lobe;
+        } else out[offset + 6] = skin ? cheekLight : rimLight - 0.035 * section;
       }
     }
   }

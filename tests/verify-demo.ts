@@ -49,8 +49,17 @@ const out = evidence + path.sep;
       await p.locator('.panels').screenshot({ path: out + '联动-' + k + '.png' });
     }
     const dir = portraits;
-    await p.setInputFiles(
-      '#photos',
+    const formats = p.locator('.preview-card #personFormats');
+    assert(await formats.isVisible());
+    assert.match(await formats.innerText(), /1–20 张图片.*1 个视频.*透明 WebM/);
+    const accepted = (await p.getAttribute('#photos', 'accept'))!.split(',');
+    for (const type of ['image/*', 'video/*', '.webm']) assert(accepted.includes(type));
+    const add = p.locator('#personList .add-person').first();
+    for (const entry of [add, p.locator('#replacePerson')]) {
+      assert.equal(await entry.getAttribute('aria-describedby'), 'personFormats');
+    }
+    const [chooser] = await Promise.all([p.waitForEvent('filechooser'), add.click()]);
+    await chooser.setFiles(
       fs
         .readdirSync(dir)
         .sort()

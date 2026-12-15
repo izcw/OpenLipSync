@@ -7,7 +7,7 @@ export async function verifyPortraitMatching() {
   const { loadOralModel } = await import('./anatomy.js');
   const { calibration, portrait } = await import('./default-avatar.js');
   const { loadProfile } = await import('./profile.js');
-  const { projectedMouthWidth, uv } = await import('./geometry.js');
+  const { projectedMouthWidth, uv, mid } = await import('./geometry.js');
   const { portraitOptics, portraitMaterial } = await import('./material.js');
   const { opticalKernel } = await import('./portrait-resolve.js');
   const { qualities } = await import('./openlipsync.js');
@@ -139,6 +139,52 @@ export async function verifyPortraitMatching() {
     if (light < 0.012 * w * h) throw Error('Lost enamel on ' + quality + ' ' + w);
     return { pixels, energy: energy / ((w - 2) * (h - 2)) };
   }
+  // A wide vowel must retain both front incisors while the lower teeth
+  // recede into shade at the sides. Probe bands of the bundled portrait,
+  // not individual pixels, to tolerate filtering and GPU rounding.
+  function checkArchLight(quality: Quality) {
+    scene.draw({
+      frame: null,
+      neutral: base.p,
+      samples,
+      action: normal,
+      quality,
+      inspectLips: [0.35, 1.025, 0, 0, 0.28],
+    });
+    const [x, y] = uv(mid(normal.p), normal);
+    const span = projectedMouthWidth(normal);
+    const radius = Math.ceil(0.28 * span),
+      above = Math.ceil(0.09 * span),
+      below = Math.ceil(0.36 * span);
+    const w = radius * 2 + 1;
+    const data = read(
+      Math.round(x * normal.width) - radius,
+      Math.round(y * normal.height) - above,
+      w,
+      above + below,
+    );
+    const peak = (from: number, to: number, top: number, bottom: number) => {
+      let sum = 0,
+        count = 0;
+      for (let col = 0; col < w; col++) {
+        const u = Math.abs(col - radius) / span;
+        if (u < from || u > to) continue;
+        let brightest = 0;
+        for (let row = Math.round(top * span); row < Math.round(bottom * span); row++) {
+          const k = 4 * ((below - row - 1) * w + col);
+          if (data[k] - data[k + 1] < 40) brightest = Math.max(brightest, data[k + 1]);
+        }
+        sum += brightest;
+        count++;
+      }
+      return sum / count;
+    };
+    const upper = peak(0, 0.08, -0.08, 0.09);
+    const lower = peak(0, 0.08, 0.12, 0.34);
+    const sides = peak(0.2, 0.25, 0.12, 0.34);
+    if (!(upper > 120 && lower > 100 && sides < lower * 0.65))
+      throw Error('Unbalanced tooth lighting on ' + quality + ' ' + [upper, lower, sides].join('/'));
+  }
   // At lip closure the moving skin surrounds an unrendered opening.
   // The green stripes must move, but uniform red must stay uniform even
   // at partially covered pixels along the rim and on translucent actors.
@@ -178,6 +224,7 @@ export async function verifyPortraitMatching() {
     checkClosedRim(364, 1);
     checkClosedRim(910, 0.68);
     for (const quality of qualities) {
+      checkArchLight(quality);
       const near = measure(normal, quality),
         defocused = measure(soft, quality);
       if (defocused.energy >= near.energy * 0.85)

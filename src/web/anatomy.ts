@@ -1,3 +1,4 @@
+import { lightIntervals, type PortraitLight } from './portrait-light.js';
 import type { DentalProfile, Projection } from './types.js';
 type Surface = (u: number, v: number) => number[];
 type Weight = (u: number, v: number) => number;
@@ -854,7 +855,9 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
     [
       gl.VERTEX_SHADER,
       `attribute vec3 position,normal,pigment,crown;
-    attribute vec2 joint; uniform mat4 projection; uniform float opening,lipAperture,fine; uniform vec4 tongue; uniform vec2 enamelGain,archCurve; uniform vec4 upperSample,lowerSample,lipLight;
+    attribute vec2 joint; uniform mat4 projection; uniform float opening,lipAperture,fine; uniform vec4 tongue; uniform vec2 enamelGain,archCurve; uniform vec4 upperSample,lowerSample,lipLight,lipAxis;
+    const int intervals=${lightIntervals};
+    uniform vec2 lipArc[intervals+1];
     varying vec3 shade;varying mediump vec3 cheekCoord;varying mediump float section;uniform float sectionSide,inspection,showAnatomy; ${tongueMotionGLSL}
     void main(){vec3 p=position;
       // Recess lateral upper incisors slightly without moving the bite anchor.
@@ -970,27 +973,54 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
           }
         }
       }
-      // Actor-local lip heights and the portrait's own colour gradient.
-      // All portrait methods inherit this, while the inspector keeps its own light.
-      if(lipLight.y>lipLight.x){
+      // The inspector has its own lights. In the portrait, sample the
+      // projected opening above and below this point on the rotating arch.
+      if(dot(lipAxis.xy,lipAxis.xy)>0.){
+        vec2 delta=gl_Position.xy-lipLight.xy;
+        float u=clamp(dot(delta,lipAxis.xy),0.,1.);
+        float v=dot(delta,lipAxis.zw);
+        float column=u*float(intervals);
+        int i=int(min(column,float(intervals-1)));
+        vec2 rim=mix(lipArc[i],lipArc[i+1],column-float(i));
+        float clearance=max(0.,rim.y-rim.x);
+        float edge=smoothstep(.135,.45,abs(u-.5));
+        float shadeWidth=.033+.035*smoothstep(.08,.27,lipAperture);
+        float shelter=1.-smoothstep(.012,.14,clearance);
         float side=clamp(p.x*4.,-1.,1.);
         float warmth=lipLight.w;
         shade*=vec3(1.+warmth,1.,1.-warmth)*(1.+lipLight.z*side);
         if(enamel>.5){
-          // Estimate the lip shadow on each arch, not the gap between teeth.
-          float distanceToLip=mix(p.y-lipLight.x,lipLight.y-p.y,joint.x);
-          float arch=abs(p.x);
-          float softness=.037+.032*smoothstep(.08,.27,lipAperture);
-          float occlusion=1.-smoothstep(-.009,softness,distanceToLip);
-          float corner=smoothstep(.105,.38,arch);
-          float strength=mix(.11,.20,fine);
-          shade*=1.-occlusion*strength-.12*corner;
-          shade+=vec3(.034,.013,.008)*occlusion*(1.-.45*corner);
+          float distanceToLip=mix(v-rim.x,rim.y-v,joint.x);
+          float occlusion=1.-smoothstep(-.009,shadeWidth,distanceToLip);
+          // The back of the lower arch recedes behind the lower lip.
+          // Avoid a bright continuous U around the tongue on open vowels.
+          float recess=smoothstep(.105,.30,abs(p.x));
+          float corner=max(edge,recess*.7);
+          float strength=mix(.15,.225,fine);
+          float retreat=smoothstep(.05,.225,abs(p.x))*smoothstep(.17,.37,lipAperture);
+          float loss=occlusion*strength+corner*(.205+.23*joint.x)+.16*shelter+.23*retreat*joint.x;
+          shade*=1.-min(.78,loss)*vec3(.91,1.,1.04);
+          shade+=vec3(.038,.014,.008)*occlusion*(1.-.55*corner);
+          // Warm bounce on the lingual-facing edge. Keep the centre readable
+          // where the lip opens, without whitening the entire lower arch.
+          shade+=vec3(.022,.010,.006)*joint.x*(1.-corner)*(1.-shelter);
           if(fine>.5){
             float tip=smoothstep(.73,.96,crown.x);
             float bodyLight=1.-.35*corner-.19*joint.x;
             float glint=pow(max(dot(n,normalize(vec3(lipLight.z*2.8,-.24,-1.))),0.),16.);
             shade+=.091*bodyLight*glint*(1.-tip)*(1.-occlusion)*(1.-shade);
+          }
+        }else{
+          float nearRim=1.-smoothstep(.0,shadeWidth*1.6,min(v-rim.x,rim.y-v));
+          shade*=1.-.12*nearRim-.10*edge-.08*shelter;
+          if(joint.y==1.){
+            // Roll the anterior tongue into contact shadow below the teeth.
+            // A protruding tip clears the shadow as it approaches the camera.
+            float behind=smoothstep(.125,.32,p.z);
+            float falloff=smoothstep(.07,.27,abs(p.x));
+            float overhang=1.-smoothstep(.01,.105,v-rim.x);
+            float rolled=.25*falloff+.18*overhang+.12*nearRim;
+            shade*=1.-behind*rolled;
           }
         }
       }
@@ -1036,6 +1066,8 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
       'opening',
       'lipAperture',
       'lipLight',
+      'lipAxis',
+      'lipArc[0]',
       'tongue',
       'opacity',
       'wire',
@@ -1074,7 +1106,7 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
     lipAperture = open,
     fine = false,
     dental: DentalProfile | null = null,
-    environment: { upper: number; lower: number; lateral: number; warmth: number } | null = null,
+    environment: { aperture: PortraitLight; lateral: number; warmth: number } | null = null,
   ) => {
     const first = 0;
     const origin = project([0, 0, 0]);
@@ -1100,15 +1132,12 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
     gl.uniform1f(uniforms.sectionSide, sectioned ? (mat[2] <= 0 ? 1 : -1) : 0);
     gl.uniform1f(uniforms.inspection, Number(cutaway));
     gl.uniform1f(uniforms.fine, Number(fine));
-    if (environment)
-      gl.uniform4f(
-        uniforms.lipLight,
-        environment.upper,
-        environment.lower,
-        environment.lateral,
-        environment.warmth,
-      );
-    else gl.uniform4f(uniforms.lipLight, 0, 0, 0, 0);
+    if (environment) {
+      const { aperture, lateral, warmth } = environment;
+      gl.uniform4f(uniforms.lipLight, aperture.x, aperture.y, lateral, warmth);
+      gl.uniform4fv(uniforms.lipAxis, aperture.axis);
+      gl.uniform2fv(uniforms['lipArc[0]'], aperture.arc);
+    } else gl.uniform4f(uniforms.lipAxis, 0, 0, 0, 0);
     if (fine) {
       const upper = dental?.[0],
         lower = dental?.[1];

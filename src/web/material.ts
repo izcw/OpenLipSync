@@ -352,6 +352,44 @@ export function portraitMaterial(
 // Read only a mouth-sized patch and estimate light and visibility for each dental arch.
 // The actor's rigid crowns supply all visible tooth geometry and colour.
 let exposureProbe: CanvasRenderingContext2D | undefined;
+export interface MouthPatch {
+  x: number;
+  y: number;
+  dw: number;
+  dh: number;
+  skin: number[][];
+  rgba: Uint8ClampedArray;
+}
+
+// Both the light estimate and the optional inspection wireframe use this
+// same small readback. Retain only the latest patch, never a video of faces.
+let lastPatch: { video: HTMLVideoElement; frame: Frame; patch: MouthPatch } | undefined;
+export function mouthPatch(
+  video: HTMLVideoElement,
+  frame: Frame,
+  pixels: number[][],
+  span: number,
+): MouthPatch | null {
+  if (lastPatch?.video === video && lastPatch.frame === frame) return lastPatch.patch;
+  const skin = pixels.slice(3, 8).map(([x, y]) => [x, y - Math.max(2, 0.065 * span)]);
+  const points = [...skin, ...pixels.slice(20)];
+  const x = Math.floor(Math.min(...points.map((p) => p[0]))) - 1,
+    y = Math.floor(Math.min(...points.map((p) => p[1]))) - 1;
+  const dw = Math.ceil(Math.max(...points.map((p) => p[0]))) - x + 2,
+    dh = Math.ceil(Math.max(...points.map((p) => p[1]))) - y + 2;
+  if (x < 0 || y < 0 || x + dw > video.videoWidth || y + dh > video.videoHeight) return null;
+  const ctx = (exposureProbe ??= document
+    .createElement('canvas')
+    .getContext('2d', { willReadFrequently: true })!);
+  if (ctx.canvas.width < dw) ctx.canvas.width = dw;
+  if (ctx.canvas.height < dh) ctx.canvas.height = dh;
+  ctx.clearRect(0, 0, dw, dh);
+  ctx.drawImage(video, x, y, dw, dh, 0, 0, dw, dh);
+  const patch = { x, y, dw, dh, skin, rgba: ctx.getImageData(0, 0, dw, dh).data };
+  lastPatch = { video, frame, patch };
+  return patch;
+}
+
 const referenceExposure = new WeakMap<Frame, number[]>();
 export function enamelExposure(video: HTMLVideoElement, frame: Frame) {
   if (!frame?.p || video.readyState < 2) return null;
@@ -365,7 +403,9 @@ export function enamelExposure(video: HTMLVideoElement, frame: Frame) {
   });
   const span = len(diff(pixels[10], pixels[0]));
   if (span < 14 || len(diff(pixels[35], pixels[25])) < 2.5) return null;
-  const skin = pixels.slice(3, 8).map(([x, y]) => [x, y - Math.max(2, 0.065 * span)]);
+  const patch = mouthPatch(video, frame, pixels, span);
+  if (!patch) return null;
+  const { skin } = patch;
   const sampleAt = (t: number) => Array.from({ length: 5 }, (_, j) => mix(pixels[23 + j], pixels[37 - j], t));
   const points = [
     ...skin,
@@ -376,16 +416,7 @@ export function enamelExposure(video: HTMLVideoElement, frame: Frame) {
     ...sampleAt(0.69),
     ...sampleAt(0.89),
   ];
-  const x = Math.floor(Math.min(...points.map((p) => p[0]))) - 1,
-    y = Math.floor(Math.min(...points.map((p) => p[1]))) - 1;
-  const dw = Math.ceil(Math.max(...points.map((p) => p[0]))) - x + 2,
-    dh = Math.ceil(Math.max(...points.map((p) => p[1]))) - y + 2;
-  if (x < 0 || y < 0 || x + dw > w || y + dh > h) return null;
-  exposureProbe ??= document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
-  exposureProbe.canvas.width = dw;
-  exposureProbe.canvas.height = dh;
-  exposureProbe.drawImage(video, x, y, dw, dh, 0, 0, dw, dh);
-  const rgba = exposureProbe.getImageData(0, 0, dw, dh).data;
+  const { x, y, dw, rgba } = patch;
   const luma = points.map(([cx, cy]) => {
     const k = 4 * ((Math.round(cy) - y) * dw + Math.round(cx) - x);
     return 0.22 * rgba[k] + 0.7 * rgba[k + 1] + 0.08 * rgba[k + 2];

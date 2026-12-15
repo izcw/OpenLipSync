@@ -15,11 +15,15 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4.5-9v14M12 2v20m4.5-15v10M21 10v4"/></svg>音频驱动
       </button>
     </span>
-    <label class="check" id="traceOption"><input id="trace" checked type="checkbox">唇缘</label>
+    <span class="trace-options" id="traceOption" role="group" aria-label="参考视频捕捉图层">
+      <label class="check" title="显示逐帧检测的 468 点面部网格"><input id="traceFace" type="checkbox">面部</label>
+      <label class="check" title="显示内外唇缘"><input id="trace" checked type="checkbox">唇缘</label>
+      <label class="check" title="从唇间估算可见牙面，网格线表示采样位置"><input id="traceTeeth" type="checkbox">牙齿</label>
+    </span>
   </h3>
   <div class="driver-body">
   <section id="videoPanel" role="tabpanel" aria-labelledby="videoTab">
-<div class="viewport source"><video id="ref" playsinline preload="auto"></video><canvas id="traceCanvas" style="position:absolute;inset:0;pointer-events:none"></canvas></div><footer id="sourceLabel" hidden>阿央 · 有声参考样片</footer><output id="state" role="status">正在载入阿央素材…</output><progress id="refProgress" hidden max="100" aria-label="动作上传"></progress><div class="library"><label class="upload file-action" title="单人正脸或轻侧转，最长 3 分钟"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V3m-5 5 5-5 5 5M3 14v5a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5"/></svg><span id="uploadText">上传动作</span><input id="upload" type="file" accept="video/*"></label><div class="clip-heading">官方示例</div>
+<div class="viewport source"><video id="ref" playsinline preload="auto"></video><canvas id="traceCanvas" aria-hidden="true"></canvas><output id="traceMessage" hidden role="status"></output></div><footer id="sourceLabel" hidden>阿央 · 有声参考样片</footer><output id="state" role="status">正在载入阿央素材…</output><progress id="refProgress" hidden max="100" aria-label="动作上传"></progress><div class="library"><label class="upload file-action" title="单人正脸或轻侧转，最长 3 分钟"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V3m-5 5 5-5 5 5M3 14v5a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5"/></svg><span id="uploadText">上传动作</span><input id="upload" type="file" accept="video/*"></label><div class="clip-heading">官方示例</div>
 <button id="zhStudio">普通话 <small>01:07</small></button>
 <button id="hkStudio">粤语 <small>00:12</small></button>
 <button id="enStudio">美式英语 <small>01:16</small></button>
@@ -82,8 +86,9 @@
   <div><dt>网格跟随偏航</dt><dd id="meshYaw">—</dd></div>
 </dl></article>
 <article class="preview-card"><h3><span>合成预览</span><small title="按人物头姿对齐三维口型，用 WebGL 渲染唇形和口腔，按人物原始像素合成。">GPU 按头姿渲染口型，匹配光线与清晰度</small><span class="quality-control"><label for="quality">方案</label><select id="quality" aria-label="合成方案" title="选择口型、材质与光照的处理方式"><option value="basic">唇部形变</option><option value="balanced" selected>素材融合</option><option value="detail">精细渲染</option></select><button type="button" popovertarget="quality-help" aria-label="合成方案说明" title="查看三种方案和当前人物的像素适配">?</button></span><button id="closeup" aria-label="嘴部特写" aria-pressed="false" title="同步放大参考人物与合成人物的嘴部"><span>嘴部</span>特写</button></h3><div class="viewport portrait"><canvas id="result"></canvas><video id="action" hidden muted playsinline preload="auto" style="display:none"></video></div><footer class="preview-info"><div class="portrait-label"><span id="personLabel">阿央 · 原唇纹理</span><span>人物偏航 <b id="portraitYaw">—</b></span></div><div id="actorFeedback" hidden><span role="status" id="actorStatus"></span><progress id="actorProgress" hidden max="100" aria-label="人物上传"></progress></div></footer><div class="library">
+<div class="clip-heading person-heading">上传人物<span id="personFormats">支持 1–20 张图片或 1 个视频（含透明 WebM）</span></div>
 <div id="personList" role="group" aria-label="切换人物，最多三人"></div>
-<button class="file-action" id="replacePerson" title="选择一个人物视频（支持透明 WebM）或 1–20 张照片，首张为闭口正面照"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 7 0 0 1 11-5m2 2h7l-2-2m2 6h-7l2 2"/></svg>替换人物</button><input id="photos" hidden multiple type="file" accept="image/*,video/*,.webm,.mp4,.mov,.m4v,.avi,.mkv,.wmv">
+<button class="file-action" id="replacePerson" aria-describedby="personFormats" title="图片首张请用闭口正面照。视频最长 3 分钟，支持 MP4、MOV、M4V、AVI、MKV、WMV 和透明 WebM。单次上传总计不超过 150 MB。"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a7 7 0 0 1 11-5m2 2h7l-2-2m2 6h-7l2 2"/></svg>替换人物</button><input id="photos" aria-label="上传人物" aria-describedby="personFormats" hidden multiple type="file" accept="image/*,video/*,.webm,.mp4,.mov,.m4v,.avi,.mkv,.wmv">
 <button id="openAssets">口型素材 · <span id="samples"></span></button>
 </div>
 <dl id="rates" class="stage-stats"><div><dt>绘制 FPS</dt><dd id="renderRate">—</dd></div><div><dt>口型采样 FPS</dt><dd id="sampleRate">—</dd></div><div title="从播放或合成请求到浏览器首次绘制出可见开口"><dt>首次开口</dt><dd id="firstOpen">—</dd></div></dl></article></div>

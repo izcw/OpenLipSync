@@ -5,6 +5,7 @@ import sys
 import cv2
 import numpy as np
 
+from .face_mesh import save_face_mesh, screen_points
 from .paths import EXPERIMENTS
 from .speech_pose import articulations
 
@@ -47,14 +48,18 @@ def nasal_surface(face, lips, rotation):
     return dict(rows=rows, cols=cols, top=round(top, 5), depth=depths.round(5).ravel().tolist())
 
 
-def measure(model, img, timestamp=None, *, include_nose=False):
+def measure(model, img, timestamp=None, *, include_nose=False, face_mesh=None):
     h, w = img.shape[:2]
     small = cv2.resize(img, (round(w*min(1,960/max(w,h))), round(h*min(1,960/max(w,h)))))
     frame = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(small, cv2.COLOR_BGR2RGB))
     result = model.detect(frame) if timestamp is None else model.detect_for_video(frame,timestamp)
     if not result.face_landmarks:
+        if face_mesh is not None:
+            face_mesh.append(None)
         return None
     face = np.array([[v.x*w,v.y*h,v.z*w] for v in result.face_landmarks[0]])
+    if face_mesh is not None:
+        face_mesh.append(screen_points(face, w, h))
     across = face[263] - face[33]
     scale = np.linalg.norm(across)
     x = across / scale
@@ -113,7 +118,10 @@ def find_actor_region(path):
     return (0,0,1,1)
 
 
-def track(path,region=None):
+def track(path, region=None, *, mesh_path=None):
+    # Only reference videos use full-frame overlays. Never base a face mesh
+    # on a cropped actor region or include its vertices in track.json.
+    face_mesh = [] if mesh_path is not None and region is None else None
     cap = cv2.VideoCapture(str(path))
     fps = cap.get(cv2.CAP_PROP_FPS) or 25
     frames, times = [], []
@@ -134,7 +142,7 @@ def track(path,region=None):
                     continue
                 times.append(round(t))
                 view=actor_region(img,region) if region else img
-                pose=measure(model,view,times[-1])
+                pose=measure(model,view,times[-1],face_mesh=face_mesh)
                 if pose and region:
                     # Local landmarks are eye-normalized. Only origin and scale
                     # are defined in normalized full-frame coordinates.
@@ -147,6 +155,9 @@ def track(path,region=None):
     finally:
         cap.release()
     neutral=summarize(frames)
+    if face_mesh is not None:
+        connections = mp.tasks.vision.FaceLandmarksConnections.FACE_LANDMARKS_TESSELATION
+        save_face_mesh(mesh_path, times, face_mesh, connections)
     valid=sorted((f for f in frames if f),key=lambda f:gap(np.array(f['p'])))
     quiet=valid[:max(1,len(valid)//10)]
     rest=np.median([f['skin'] for f in quiet],axis=0)

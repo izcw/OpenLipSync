@@ -63,6 +63,27 @@ export function bridgeOcclusions({ frames, times, neutral }: Track) {
     start = end;
   }
 }
+// A target video must keep its own pixels across an occlusion. Recover
+// only a single missed sample when both camera poses agree. Never bridge
+// a shot change or extrapolate through a hand covering the mouth.
+export function recoverActorPoses({ frames, times }: Track) {
+  for (let i = 1; i + 1 < frames.length; i++) {
+    if (frames[i]) continue;
+    const a = frames[i - 1],
+      b = frames[i + 1];
+    const dt = times[i + 1] - times[i - 1];
+    if (!a || !b || a.occluded || b.occluded || !(dt > 0 && dt <= 100)) continue;
+    const distance = Math.hypot(a.origin[0] - b.origin[0], a.origin[1] - b.origin[1]);
+    if (
+      distance > 0.025 ||
+      Math.abs(a.scale / b.scale - 1) > 0.065 ||
+      a.r.some((v, k) => Math.abs(v - b.r[k]) > 0.1)
+    )
+      continue;
+    frames[i] = interpolate(a, b, (times[i] - times[i - 1]) / dt);
+  }
+}
+
 export function stabilizeCapture(data: Track) {
   // Only bridge a single missed detection with closely spaced neighbours.
   // Filter isolated reversals in muscle signals without delaying the lips.

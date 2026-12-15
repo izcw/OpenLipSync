@@ -33,7 +33,7 @@ article h3 button{padding:4px 10px;background:var(--control);color:var(--ink);bo
 .check{display:flex;align-items:center;gap:4px;font-size:12px;font-weight:400}.check input{margin:0}
 .viewport{overflow:hidden;position:relative;height:clamp(222px,39vh,500px);background:var(--control)}
 .viewport>*{width:100%;height:100%;object-fit:contain;display:block}
-.closeup>video,.closeup>canvas{transform:var(--crop);transform-origin:center}
+.closeup>video,.closeup>#result{transform:var(--crop);transform-origin:center}
 .mesh{background:#111111;cursor:grab;touch-action:none}.mesh:active{cursor:grabbing}
 article footer{color:var(--muted);font-size:12px;padding:10px 13px;flex:1}
 .mesh-tools{align-items:flex-start;flex-wrap:wrap}
@@ -224,7 +224,7 @@ button:not(:disabled):hover,.upload:hover{background:#343639}
 .library .file-action:hover{background:#01c2c32a;border-color:var(--cyan)}
 .library .file-action:has(:disabled){opacity:.5;cursor:wait}
 .library:has(#personList){display:grid;grid-template-columns:1fr 1fr;gap:8px}
-#personList{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+#personList{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;padding-inline:0}
 #personList button{
   position:relative;display:grid;justify-items:center;align-content:center;
   gap:4px;min-width:0;min-height:76px;padding:5px;border-radius:9px;font-size:12px;
@@ -402,7 +402,12 @@ header .logo{display:block;width:36px;height:36px;flex:none}
 .portrait-label{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px}
 #personLabel{overflow-wrap:anywhere}
 #portraitYaw{margin-left:4px;font:600 12px Consolas,monospace;color:var(--ink)}
-.preview-card .library{flex:1;grid-template-rows:1fr auto;align-items:stretch}
+.preview-card .library{flex:1;grid-template-rows:auto 1fr auto;align-items:stretch}
+.preview-card .person-heading{align-items:baseline;flex-wrap:wrap;gap:3px 8px}
+#personFormats{color:var(--muted);font-weight:400;white-space:normal}
+@container preview (max-width:345px){
+  #personFormats{font-size:11px}
+}
 #personList button{justify-content:center}
 @container (max-width:355px){
   .stage-stats>div{padding:0 7px}
@@ -435,4 +440,28 @@ header .logo{display:block;width:36px;height:36px;flex:none}
   .key-row{gap:5px}
   .key-row button{padding:6px 8px;font-size:12px}
   #keyHint,#keyError{font-size:11px}
+}
+
+/* Reference layers stay on a pixel-aligned canvas, including mouth close-ups. */
+#traceCanvas{position:absolute;inset:0;pointer-events:none;object-fit:fill}
+#traceMessage{
+  position:absolute;inset:auto auto 10px 10px;max-width:calc(100% - 20px);
+  width:auto;height:auto;padding:5px 9px;border-radius:6px;font-size:12px;
+  background:#101416e0;color:var(--ink);pointer-events:none
+}
+.trace-options{display:flex;align-items:center;gap:clamp(8px,2.4cqw,16px);margin-left:auto}
+.trace-options .check{margin:0;cursor:pointer;gap:5px;min-height:26px}
+.trace-options input{width:13px;height:13px;cursor:pointer;accent-color:var(--trace-color,var(--cyan))}
+.trace-options .check:has(#traceFace){--trace-color:#96cfff}
+.trace-options .check:has(#traceTeeth){--trace-color:#ffd481}
+.trace-options .check:has(:checked){color:var(--trace-color,var(--cyan))}
+@container driver (max-width:445px){
+  .panels .driver-card .driver-head:has(#traceOption:not([hidden])){
+    display:grid;grid-template-columns:auto 1fr;grid-template-rows:33px 28px;
+    row-gap:0;align-content:center
+  }
+  .driver-head:has(#traceOption:not([hidden]))::before{grid-row:1/3}
+  .driver-head:has(#traceOption:not([hidden])) .driver-tabs{grid-column:2}
+  .driver-head:has(#traceOption:not([hidden])) .driver-tabs button{height:31px}
+  .trace-options{grid-column:2;margin:0;gap:16px}
 }

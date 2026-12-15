@@ -131,16 +131,48 @@ export function interpolate(a: Frame | null, b: Frame | null | undefined, weight
   };
 }
 
+function matchesRest(frame: Frame, neutral: Track['neutral']) {
+  return frame.p.every((point, n) => point.every((x, k) => Math.abs(x - neutral[n]?.[k]) < 1e-6));
+}
+
 function sealed(frame: Frame, neutral: Track['neutral']) {
   return (
     frame.atRest ||
     (frame.guideGap === 0 && validGuide(frame.guideLips) && frame.guideLips[0] === 0) ||
-    frame.p.every((point, n) => point.every((x, k) => Math.abs(x - neutral[n]?.[k]) < 1e-6))
+    matchesRest(frame, neutral)
   );
 }
 
 function validGuide(guide: Frame['guideLips']): guide is number[] {
   return !!guide && guide.length >= 4 && guide.every(Number.isFinite);
+}
+
+// Near the acoustic noise floor a single prediction can interrupt an
+// otherwise exact neutral pose. Require two neutral samples on either side
+// and an uninterrupted phonetic guide. Never wait for more stream data.
+function isolatedPrediction({ frames, times, neutral }: Track, i: number) {
+  const pose = frames[i];
+  if (
+    !pose ||
+    neutral.length !== 40 ||
+    i < 2 ||
+    i + 2 >= frames.length ||
+    pose.speechEnvelope !== undefined ||
+    !validGuide(pose.guideLips) ||
+    (pose.guideGap ?? 0) <= 0
+  )
+    return false;
+  for (let j = i - 2; j <= i + 2; j++) {
+    const frame = frames[j];
+    if (!frame || frame.occluded || frame.p.length !== neutral.length) return false;
+    if (j > i - 2) {
+      const dt = times[j] - times[j - 1];
+      if (!(dt >= 16 && dt <= 25)) return false;
+    }
+    if (Math.abs(j - i) === 1 && (frame.guideGap ?? 0) <= 0) return false;
+    if (j !== i && !matchesRest(frame, neutral)) return false;
+  }
+  return true;
 }
 
 function aperture(frame: Frame, width: number) {
@@ -175,11 +207,11 @@ export function sampleSpeech(track: Track, i: number, timeMs: number): Frame | n
   // A pause or a missing face splits coarticulation. Do not let a vowel
   // after a stop round the lips or change the preceding dental contact.
   const closed = sealed(source, neutral);
-  let envelope = closed
-      ? frac && next && !sealed(next, neutral)
-        ? Math.min(1, (timeMs - times[i]) / sealDuration(next, neutral))
-        : 0
-      : 1,
+  const opening = closed && frac && next && !sealed(next, neutral);
+  if ((!closed || opening) && isolatedPrediction(track, opening ? i + 1 : i)) {
+    return { ...f, p: neutral, atRest: true, speechEnvelope: 0 };
+  }
+  let envelope = closed ? (opening ? Math.min(1, (timeMs - times[i]) / sealDuration(next, neutral)) : 0) : 1,
     total = 0;
   const guide = [0, 0, 0, 0];
   // Use compact kernels in milliseconds. A sample must have zero weight

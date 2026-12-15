@@ -1,6 +1,7 @@
 import { projectedMouthWidth } from './geometry.js';
 import { resetPortraitOptics } from './material.js';
 import { longClips } from './references.js';
+import { referenceMesh } from './reference-mesh.js';
 import { loadOralModel } from './anatomy.js';
 import { loadProfile, lastFrame, sampleSpeech } from './profile.js';
 import { portraitMaterial, stage, topology, enamelExposure } from './render.js';
@@ -8,7 +9,7 @@ import { startStream } from './stream.js';
 import { bindTabs, selectTab } from './tabs.js';
 import { setupVoiceKey } from './voice-key.js';
 import { control as $, errorMessage } from './dom.js';
-import { stabilizeCapture, bridgeOcclusions } from './capture.js';
+import { stabilizeCapture, bridgeOcclusions, recoverActorPoses } from './capture.js';
 import type { Track, Frame, Language, Quality } from './openlipsync.js';
 import type { Demo, MaterialSample } from './types.js';
 import { prepareDemo, articulate } from './demo.js';
@@ -35,6 +36,12 @@ let track: Track,
   dirty = true,
   previous = -1,
   busy = false;
+const overlay = referenceMesh(ref, $('traceCanvas'), $('traceMessage'), () => {
+  dirty = true;
+});
+function syncFaceMesh() {
+  if (reference) void overlay.load(referenceId, reference.times, $('traceFace').checked);
+}
 const quality = $('quality');
 const help = $('quality-help');
 let showPixels = false;
@@ -295,6 +302,7 @@ function showPeople() {
       card.className = 'add-person';
       card.textContent = '添加人物';
       card.title = $('replacePerson').title;
+      card.setAttribute('aria-describedby', 'personFormats');
       card.onclick = () => {
         addingPerson = true;
         $('photos').click();
@@ -421,7 +429,9 @@ async function character(id: string, details?: Person, add = false) {
   actionPTS = null;
   resetPortraitOptics(actionFrame);
   actionTrack = motion;
+  zoomPanels[1].style.removeProperty('--crop');
   if (motion) {
+    recoverActorPoses(motion);
     action.src = '/data/' + videoId + '/' + (motion.actorFile || 'clip.mp4');
     action.loop = true;
     action.muted = true;
@@ -457,6 +467,7 @@ async function setReference(id: string, label: string) {
   bridgeOcclusions(data);
   reference = track = data;
   referenceId = id;
+  syncFaceMesh();
   media = ref;
   referenceIdle = true;
   referencePTS = null;
@@ -955,7 +966,7 @@ function syncViewCards() {
   dirty = true;
 }
 const modelIds = ['cutaway', 'wire', 'skin', 'sectioned', 'tongueGrid'] as const;
-const viewIds = ['trace', ...modelIds] as const;
+const viewIds = ['trace', 'traceFace', 'traceTeeth', ...modelIds] as const;
 const viewKey = 'mouthRig.view.v2';
 let savedView: Record<string, boolean> | null = null;
 try {
@@ -965,7 +976,10 @@ try {
 } catch {}
 for (const id of viewIds) {
   if (typeof savedView?.[id] === 'boolean') $(id).checked = savedView[id];
-  $(id).onchange = saveView;
+  $(id).onchange = () => {
+    saveView();
+    if (id === 'traceFace') syncFaceMesh();
+  };
 }
 function saveView() {
   syncViewCards();
@@ -1011,6 +1025,7 @@ function focusMouth(panel: HTMLElement, pose: Frame | null | undefined, w: numbe
   const span = Math.hypot(corners[1][0] - corners[0][0], corners[1][1] - corners[0][1]);
   const scale = Math.max(1, Math.min(12, (boxW * 0.46) / Math.max(1, span)));
   panel.style.setProperty('--crop', `scale(${scale}) translate(${-dx}px,${-dy}px)`);
+  return { scale, dx, dy };
 }
 action.onerror = () => {
   if (action.hasAttribute('src')) actorMessage('浏览器无法播放人物视频，请检查视频编码。', true);
@@ -1021,35 +1036,6 @@ action.onseeked = () => {
     cacheActorFrame(action.currentTime);
   dirty = true;
 };
-function trace(f: Frame | null) {
-  const c = $('traceCanvas');
-  const cw = Math.round(c.clientWidth * devicePixelRatio),
-    ch = Math.round(c.clientHeight * devicePixelRatio);
-  if (c.width !== cw) c.width = cw;
-  if (c.height !== ch) c.height = ch;
-  const ctx = c.getContext('2d')!;
-  ctx.clearRect(0, 0, cw, ch);
-  if (!$('trace').checked || !f || f.occluded || !ref.videoWidth) return;
-  const s = Math.min(c.width / ref.videoWidth, c.height / ref.videoHeight);
-  const w = s * ref.videoWidth,
-    h = s * ref.videoHeight;
-  ctx.strokeStyle = '#01c2c3';
-  ctx.lineWidth = 1.2 * devicePixelRatio;
-  for (const offset of [0, 20]) {
-    ctx.beginPath();
-    for (let i = 0; i < 20; i++) {
-      const p = f.p[offset + i],
-        x = p.reduce((sum, v, k) => sum + v * f.r[k], 0);
-      const y = p.reduce((sum, v, k) => sum + v * f.r[3 + k], 0);
-      const px = (c.width - w) / 2 + w * (f.origin[0] + f.scale * x),
-        py = (c.height - h) / 2 + h * f.origin[1] + w * f.scale * y;
-      if (i) ctx.lineTo(px, py);
-      else ctx.moveTo(px, py);
-    }
-    ctx.closePath();
-    ctx.stroke();
-  }
-}
 $('full').onclick = async () => {
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
@@ -1191,7 +1177,8 @@ function update(now = 0) {
     resting !== lastResting
   ) {
     lastResting = resting;
-    let target = null;
+    let target = null,
+      untracked = null;
     // During seeks and loop buffering, keep the last complete RGBA frame
     // and its matching pose instead of falling back to a JPEG sample.
     if (actionTrack && (actionPTS !== null || action.readyState >= 2)) {
@@ -1200,14 +1187,15 @@ function update(now = 0) {
       const stamp = actionPTS ?? action.currentTime;
       const pose = actionTrack.frames[lastFrame(actionTrack.times, stamp * 1000 + 0.5)];
       const image = actionPTS === null ? action : actionFrame;
-      if (pose)
-        target = {
-          ...pose,
-          width: image instanceof HTMLVideoElement ? image.videoWidth : image.width,
-          height: image instanceof HTMLVideoElement ? image.videoHeight : image.height,
-          image,
-        };
+      const pixels = {
+        width: image instanceof HTMLVideoElement ? image.videoWidth : image.width,
+        height: image instanceof HTMLVideoElement ? image.videoHeight : image.height,
+        image,
+      };
+      if (pose && !pose.occluded) target = { ...pose, ...pixels };
+      else untracked = pixels;
     }
+    const actorPose = untracked ? null : (target ?? profile[0]);
 
     const f = videoFrame ? track.frames[i] : waiting ? null : sampleSpeech(track, i, t * 1000);
     const demo = inspectedGesture(now);
@@ -1219,7 +1207,7 @@ function update(now = 0) {
       : reference?.frames[lastFrame(reference.times, (referencePTS ?? ref.currentTime) * 1000 + 0.5)];
     const viewRotation =
       followMode.value === 'actor'
-        ? (target || profile[0]).r
+        ? actorPose?.r
         : followMode.value === 'reference'
           ? referencePose?.r
           : null;
@@ -1229,6 +1217,7 @@ function update(now = 0) {
       samples: profile,
       follow: viewRotation ?? null,
       action: target,
+      untracked,
       cutaway: $('cutaway').checked,
       wire: $('wire').checked,
       inspectTongue: demo.tongue,
@@ -1244,22 +1233,33 @@ function update(now = 0) {
       quality: quality.value as Quality,
     });
     if (showPixels) {
-      const portrait = target || profile[0];
+      const portrait = untracked ?? target ?? profile[0];
       const label =
         portrait.width +
         ' × ' +
         portrait.height +
-        ' px · 嘴宽约 ' +
-        Math.round(projectedMouthWidth(portrait)) +
-        ' px';
+        ' px · ' +
+        (actorPose ? '嘴宽约 ' + Math.round(projectedMouthWidth(actorPose)) + ' px' : '跟踪丢失');
       if ($('portraitPixels').textContent !== label) $('portraitPixels').textContent = label;
     }
-    if (closeup) {
-      if (videoFrame) focusMouth(zoomPanels[0], referencePose, ref.videoWidth, ref.videoHeight);
-      const actorPose = target || profile[0];
-      focusMouth(zoomPanels[1], actorPose, actorPose.width, actorPose.height);
+    if (videoFrame) {
+      const camera = closeup
+        ? focusMouth(zoomPanels[0], referencePose, ref.videoWidth, ref.videoHeight)
+        : undefined;
+      overlay.draw(
+        f,
+        i,
+        {
+          face: $('traceFace').checked,
+          lips: $('trace').checked,
+          teeth: $('traceTeeth').checked,
+        },
+        camera,
+      );
     }
-    if (videoFrame && ($('trace').checked || dirty)) trace(f);
+    // Hold the last crop during a dropout so the view doesn't jump to a
+    // different scale when the same actor becomes visible again.
+    if (closeup && actorPose) focusMouth(zoomPanels[1], actorPose, actorPose.width, actorPose.height);
     if (!media.paused && openingStart !== null && visibleOpening) {
       const elapsed = performance.now() - openingStart;
       $('firstOpen').dataset.ms = String(Math.round(elapsed));
@@ -1310,7 +1310,7 @@ function update(now = 0) {
       setLabel('lipVertices', String(topology.vertices));
       setLabel('oralVertices', String(topology.oralVertices));
       setLabel('meshYaw', followMode.value === 'none' ? '不跟随' : yaw(viewRotation));
-      setLabel('portraitYaw', yaw((target || profile[0]).r));
+      setLabel('portraitYaw', yaw(actorPose?.r));
     }
   }
   const duration = waiting

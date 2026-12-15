@@ -31,6 +31,7 @@ from .tracking import actor_region, find_actor_region, detector, measure, predic
 from .phonetics import american, cantonese
 from .phonetics.mandarin import Pronunciation, gesture, lip_goal, REST_LIPS
 
+from .face_mesh import MESH_FILE
 from .media import ff, synchronized_audio
 from .paths import BRIDGE, LIB, POSES, PROJECT_ROOT, STORE, WEB, WORKSPACE
 
@@ -39,6 +40,7 @@ PORT = 18779
 KEY = os.environ.pop('MINIMAX_API_KEY','')
 LOCK = threading.Lock()
 SPEECH_LOCK = threading.Lock()
+MESH_LOCK = threading.Lock()
 app = FastAPI(version="1.0.0",docs_url=None,redoc_url=None)
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=['localhost','127.0.0.1'])
 BASELINES = {name: LIB/(name+'.mp4') for name in ['dh-mini','gan','wav','muse']}
@@ -65,7 +67,7 @@ def bundle(folder, src, audio=None, *, actor=False):
     ff(args)
     clip=folder/'clip.mp4'
     region=find_actor_region(clip) if actor else None
-    data=track(clip,region)
+    data=track(clip, region, mesh_path=None if actor else folder/MESH_FILE)
     if actor:
         return data,region
     try:
@@ -155,6 +157,29 @@ def save_reference_tongue(path, motion, poses, text, source):
     tmp.replace(path)
 
 
+# Legacy clips have only lip tracks. Generate their overlay on first use,
+# independently of the speech and upload locks. Keep user corrections intact.
+@app.get('/data/{key}/face-mesh.bin')
+def reference_mesh(key: str):
+    folder = resource(key)
+    clip = folder/'clip.mp4'
+    mesh = folder/MESH_FILE
+    if not clip.is_file() or not (folder/'track.json').is_file() or (folder/'profile.json').is_file():
+        raise HTTPException(404, '没有可用的参考视频。')
+
+    def current():
+        return mesh.is_file() and mesh.stat().st_mtime_ns >= clip.stat().st_mtime_ns
+
+    if not current():
+        with MESH_LOCK:
+            if not current():
+                try:
+                    track(clip, mesh_path=mesh)
+                except (ValueError, OSError, cv2.error) as exc:
+                    raise HTTPException(422, '面部网格提取失败，请检查参考视频。') from exc
+    return FileResponse(mesh, media_type='application/octet-stream', headers={'Cache-Control': 'private, no-cache'})
+
+
 @app.get('/data/{key}/{name}')
 def data(key:str,name:str):
     allowed=name in ('actor.webm','clip.mp4','track.json','profile.json','speech.mp3') or (
@@ -180,7 +205,7 @@ def data(key:str,name:str):
         with LOCK:
             saved=json.loads(path.read_bytes())
             if saved.get('perioralVersion',0)<2:
-                measured=track(clip)
+                measured=track(clip, mesh_path=path.parent/MESH_FILE)
                 at_time=dict(zip(measured['times'],measured['frames']))
                 for t,frame in zip(saved['times'],saved['frames']):
                     pose=at_time.get(t)

@@ -39,6 +39,49 @@ test('speech envelope protects closure without changing source frames', () => {
   assert.deepEqual(track, before);
 });
 
+test('an isolated prediction in a pause stays silent, including interpolated samples', () => {
+  const guided = (gap: number): Frame => ({
+    ...sample(0.08),
+    guideGap: 0.08,
+    p: Array.from({ length: 40 }, (_, i) => [i === 10 ? 1 : 0, i === 35 ? gap : 0, 0]),
+  });
+  const rest = guided(0),
+    open = guided(0.19);
+  const track: Track = {
+    neutral: rest.p,
+    frames: [rest, rest, open, rest, rest],
+    times: [0, 20, 40, 60, 80],
+  };
+  const before = structuredClone(track);
+  for (let t = 20; t <= 60; t += 5) {
+    const frame = sampleSpeech(track, lastFrame(track.times, t), t)!;
+    assert.equal(frame.speechEnvelope, 0);
+    assert.deepEqual(frame.p, rest.p);
+  }
+  assert.deepEqual(track, before);
+
+  // Preserve a short voiced run, bilabial contact, partial stream, missing
+  // sample, explicit envelope, unannotated speech and lower-rate tracks.
+  for (const neighbor of [
+    open,
+    { ...open, guideGap: 0, guideLips: [0, 1, 0, 0] },
+    null,
+    { ...rest, occluded: true },
+  ]) {
+    assert.ok(
+      sampleSpeech({ ...track, frames: [rest, rest, open, neighbor, rest] }, 2, 40)!.speechEnvelope! > 0,
+    );
+  }
+  for (const input of [
+    { ...track, frames: track.frames.slice(0, 4), times: track.times.slice(0, 4) },
+    { ...track, times: [0, 40, 80, 120, 160] },
+    { ...track, frames: [rest, rest, { ...open, speechEnvelope: 1 }, rest, rest] },
+    { ...track, frames: [rest, rest, { ...open, guideGap: undefined }, rest, rest] },
+  ]) {
+    assert.ok(sampleSpeech(input, 2, input.times[2])!.speechEnvelope! > 0);
+  }
+});
+
 test('interpolates continuous frames and leaves discontinuities alone', () => {
   const track: Track = {
     neutral: sample(0).p,

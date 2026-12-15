@@ -23,7 +23,10 @@ type Elements = {
   videoTab: HTMLButtonElement;
   audioTab: HTMLButtonElement;
   videoPanel: HTMLElement;
-  traceOption: HTMLLabelElement;
+  traceOption: HTMLSpanElement;
+  traceFace: HTMLInputElement;
+  traceTeeth: HTMLInputElement;
+  traceMessage: HTMLOutputElement;
   textCount: HTMLSpanElement;
   modelHint: HTMLElement;
   trace: HTMLElementTagNameMap['input'];

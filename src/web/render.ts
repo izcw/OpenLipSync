@@ -1,5 +1,6 @@
 // Coordinate the specimen and portrait views of one solved speech pose.
 import { openingShare, speechExposure, guideMovement } from './speech.js';
+import { PortraitLight } from './portrait-light.js';
 import { upperIncisalEdge, incisalMidpoint } from './anatomy.js';
 import type { Language, Quality } from './openlipsync.js';
 import type { Contour, RigFrame, Portrait, MaterialSample, Projection } from './types.js';
@@ -70,6 +71,8 @@ export interface StageInput {
   neutral: Contour;
   samples: MaterialSample[];
   action?: Portrait | null;
+  /** Preserve the live pixels without a mouth overlay while a face is hidden. */
+  untracked?: Pick<Portrait, 'width' | 'height' | 'image'> | null;
   resting?: boolean;
   referenceVideo?: boolean;
   language?: Language;
@@ -142,6 +145,7 @@ export function stage(
     drag: number[] | null = null;
   // Playback retains every contour in the track. Keep a single projected
   // UV grid for the current actor, independent of video length.
+  const portraitLight = new PortraitLight();
   const actorUV = new Float32Array((LAYERS + 1) * N * 2);
   let currentProjection: Portrait | undefined;
   const specimenUV = new WeakMap<Contour, Float32Array>();
@@ -375,6 +379,7 @@ export function stage(
       };
       actor.clearDepth();
       drawLining(actor, surface, lips, mouthOrigin, mouthWidth, projectOral, jaw);
+      portraitLight.update(surface, N, s.width, s.height, s.scale * mouthWidth * s.width);
       const illumination = optics.light;
       const smile = clip(((expression?.[0] || 0) + (expression?.[1] || 0)) * 0.5, 0, 1);
       const bounce = illumination * (1 + 0.12 * smile) * (1 - 0.05 * Math.max(0, rounding));
@@ -393,8 +398,7 @@ export function stage(
         rig.fine,
         rig.fine ? mat?.dental : null,
         {
-          upper: (lips[25][1] - mouthOrigin[1]) / mouthWidth,
-          lower: (lips[35][1] - mouthOrigin[1]) / mouthWidth,
+          aperture: portraitLight,
           lateral: optics.lateral,
           warmth: optics.warmth,
         },
@@ -467,6 +471,7 @@ export function stage(
       samples,
       follow = null,
       action = null,
+      untracked = null,
       cutaway = false,
       wire = false,
       inspectTongue = null,
@@ -487,9 +492,11 @@ export function stage(
         drawFloor();
       }
       if (actor) {
-        actor.clear([0.93, 0.93, 0.93], s);
+        const backgroundFrame = untracked ?? s;
+        actor.clear([0.93, 0.93, 0.93], backgroundFrame);
         actor.vertices(background);
-        actor.draw(quad, [1, 1, 1], s.image);
+        actor.draw(quad, [1, 1, 1], backgroundFrame.image);
+        if (untracked && !mesh) return false;
       } else if (!mesh) return false;
       if (inspectLips) {
         // An isolated sound owns both views even when the source is paused.
@@ -1002,7 +1009,7 @@ export function stage(
         mesh.draw(nodes, [0.64, 0.83, 0.77], null, null, 0, false, false, false, 1.8);
         mesh.depth(false);
       }
-      return compose(s, rig);
+      return !untracked && compose(s, rig);
     },
   };
 }

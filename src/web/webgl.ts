@@ -235,7 +235,7 @@ export function webgl(canvas: HTMLCanvasElement, frontFill = false) {
       gl.stencilFunc(mode === 1 ? gl.ALWAYS : gl.EQUAL, 1, 255);
       gl.stencilOp(gl.KEEP, gl.KEEP, mode === 1 ? gl.REPLACE : mode === 3 ? gl.ZERO : gl.KEEP);
     },
-    clear(color: [number, number, number], source: Portrait | null = null) {
+    clear(color: [number, number, number], source: Pick<Portrait, 'width' | 'height'> | null = null) {
       uploadedVideo = null;
       bind();
       const size = source?.width && source?.height ? source : canvas.getBoundingClientRect(),
