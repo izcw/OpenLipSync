@@ -1,6 +1,6 @@
 // Public browser API. Only the host owns playback, clocks and animation scheduling.
-import {stage} from './render.js?v=1214.69';
-import {loadProfile,lastFrame,sampleSpeech} from './profile.js';
+import {stage} from './render.js?v=1215.9';
+import {loadProfile,lastFrame,sampleSpeech} from './profile.js?v=1215.9';
 
 export const version='1.0.0';
 export const apiVersion=1;

@@ -1,5 +1,5 @@
-import {loadProfile,lastFrame,interpolate,sampleSpeech} from './profile.js';
-import {portraitMaterial,closedContour,stage,topology,enamelExposure,captureShare} from './render.js?v=1214.69';
+import {loadProfile,lastFrame,interpolate,sampleSpeech} from './profile.js?v=1215.9';
+import {portraitMaterial,closedContour,stage,topology,enamelExposure,captureShare} from './render.js?v=1215.9';
 import {startStream} from './stream.js?v=1214.64';
 const $=id=>document.getElementById(id);
 const ref=$('ref'), audio=$('audio'), notice=$('state');

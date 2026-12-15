@@ -9,6 +9,39 @@ fs.mkdirSync(folder,{recursive:true});
  const errors=[];p.on('pageerror',e=>errors.push(e.message));
  await p.goto('http://127.0.0.1:18779/');
  await p.waitForFunction(()=>document.querySelector('#state').textContent.includes('就绪'));
+ const transition=await p.evaluate(async()=>{
+   const {sampleSpeech}=await import('/profile.js');
+   const neutral=[[0,0,0]],active={p:[[0,1,0]],guideLips:[.15,1,0,0]};
+   const track={neutral,times:[0,20,40,60,80,100,120],
+     frames:[{p:neutral},active,active,active,active,active,{p:neutral}]};
+   const envelope=track.times.map((t,i)=>sampleSpeech(track,i,t).speechEnvelope);
+   if('speechEnvelope' in active)throw Error('Shared source frame mutated');
+   return envelope;
+ });
+ assert.deepEqual(transition,[0,1/3,2/3,1,2/3,1/3,0]);
+ const gestures=await p.evaluate(async()=>{
+   const {speechExposure}=await import('/render.js');
+   const sample=(span,purse,contact,gap=.16)=>speechExposure(
+     {guideLips:[.08,span,purse,contact]},null,gap);
+   return {round:sample(.78,.09,0),spread:sample(1.11,0,0),
+     bite:sample(1,0,1),plain:sample(1,0,0),wide:sample(1,0,0,.38)};
+ });
+ assert(gestures.round.upper<gestures.plain.upper);
+ assert(gestures.spread.lower>gestures.plain.lower);
+ assert(gestures.bite.lower<gestures.plain.lower);
+ assert(gestures.bite.upper>gestures.plain.upper);
+ assert(gestures.wide.upper/.38<gestures.plain.upper/.16);
+ const calibration=await p.evaluate(async()=>{
+   const {loadProfile}=await import('/profile.js');
+   const {portraitMaterial}=await import('/render.js');
+   const samples=await loadProfile('/data/ayang/profile.json');
+   const fit=photos=>portraitMaterial(photos,photos[0].p,photos[0].p,0,'detail').dental;
+   return {full:fit(samples),closed:fit(samples.slice(0,1))};
+ });
+ assert.deepEqual(calibration.closed,[null,null]);
+ assert(calibration.full[0]?.color.every(Number.isFinite));
+ assert(Number.isFinite(calibration.full[0].curve));
+ console.log('Dental calibration',calibration);
  for(const [key,seconds] of Object.entries({enStudio:[2.34,43.53],zhStudio:[1.5,3.1],hkStudio:[2,5]})){
    await p.click('#'+key);
    await p.waitForFunction(k=>document.getElementById(k).ariaPressed==='true'&&ref.readyState>=2,key);
@@ -56,7 +89,7 @@ fs.mkdirSync(folder,{recursive:true});
  await p.waitForFunction(()=>document.querySelector('#samples').textContent==='1 张');
  await p.waitForTimeout(300);
  assert.equal(await p.locator('#actorStatus').textContent(),'角色校准完成');
- const one=await compare();console.log('Single portrait',one);assert.equal(one.outer,0);
+ const one=await compare();console.log('Single portrait',one);assert.equal(one.outer,0);assert(one.refined>0);
  await p.reload();await p.waitForFunction(()=>document.querySelector('#state').textContent.includes('就绪'));
  assert.equal(await p.inputValue('#quality'),'detail');
  assert.equal(await p.locator('#samples').textContent(),'1 张');

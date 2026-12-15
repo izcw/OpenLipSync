@@ -45,5 +45,25 @@ export function sampleSpeech(track,i,timeMs){
           k===2?v+.2*(future.guideLips[k]-v):v);
       }
     }
+    if(f&&track.neutral&&f.p&&!f.occluded){
+      // Blend articulation cues over nearby buffered samples only. Never
+      // smooth across a sealed frame, or move an actual closure in time.
+      let envelope=1,total=0;
+      const guide=[0,0,0,0];
+      for(let j=Math.max(0,i-3);j<=Math.min(track.frames.length-1,i+4);j++){
+        const dt=Math.abs(track.times[j]-timeMs),other=track.frames[j];
+        if(dt>=68||!other?.p||other.occluded)continue;
+        const sealed=other.atRest||other.p.every((p,n)=>p.every((x,k)=>Math.abs(x-track.neutral[n][k])<1e-6));
+        if(sealed){
+          envelope=Math.min(envelope,dt/60);
+        }else if(other.guideLips?.length>=4){
+          const w=1-dt/68;
+          for(let k=0;k<4;k++)guide[k]+=other.guideLips[k]*w;
+          total+=w;
+        }
+      }
+      f={...f,speechEnvelope:envelope};
+      if(total&&f.guideLips)f.dentalGuide=guide.map(x=>x/total);
+    }
     return f;
 }

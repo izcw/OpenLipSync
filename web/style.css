@@ -15,8 +15,6 @@ button:disabled{opacity:.5;cursor:default}
 button:focus-visible,input:focus-visible,summary:focus-visible,a:focus-visible,textarea:focus-visible,.upload:focus-within,.view-card:has(:focus-visible){outline:3px solid var(--cyan);outline-offset:3px}
 [hidden]{display:none!important}a{color:var(--cyan);text-underline-offset:3px}input{accent-color:var(--cyan)}
 header{min-height:62px;padding:0 clamp(16px,2.4vw,40px);display:flex;align-items:center;gap:13px;background:var(--dark);color:#ffffff;border-bottom:1px solid #222}
-.logo{width:33px;height:33px;border-radius:9px;display:flex;align-items:center;justify-content:center;gap:2px;background:var(--cyan)}
-.logo i{width:3px;border-radius:3px;height:8px;background:#111111}.logo i:nth-child(even){height:15px}.logo i:nth-child(3){height:23px}
 h1{font-size:20px;font-weight:650;letter-spacing:.04em}.divider{height:17px;border-left:1px solid #595959}
 .headlabel{font-size:12px;color:#cccccc}#full{margin-left:auto;background:transparent;border-color:var(--muted);color:#ffffff}
 main{display:grid;grid-template-columns:minmax(0,1fr) clamp(250px,19vw,320px);min-height:calc(100dvh - 62px)}
@@ -111,8 +109,6 @@ article .view-card svg{width:16px;height:16px}
 
 /* Studio controls */
 h1{letter-spacing:-.025em;font-weight:700;font-size:22px}
-.logo{border-radius:50%;gap:2px}
-.logo i{background:#111}
 button,.upload,select,.view-card{transition:background-color .16s,border-color .16s,box-shadow .16s}
 button:not(:disabled):hover,.upload:hover,.view-card:not(:has(:disabled)):hover{border-color:var(--cyan)}
 #full:hover{background:#303030}
@@ -186,7 +182,6 @@ header nav a{color:#bcbcc0;font-size:13px;text-decoration:none;padding:10px 0}
 header nav a:first-child,header nav a:hover{color:#fff}
 header nav a:first-child::before{content:"";display:inline-block;width:5px;height:5px;border-radius:50%;margin:0 7px 2px 0;background:var(--cyan)}
 header #full{margin:0;border-radius:30px;padding:6px 18px;font-size:13px}
-header .logo{background:#fff;width:30px;height:30px}
 header h1{font-size:23px;letter-spacing:-.04em}
 @media(max-width:740px){header{min-height:66px}header nav{display:none}header #full{margin-left:auto}}
 @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
@@ -276,7 +271,7 @@ article:has(.source) .library .upload{grid-column:1/-1;grid-row:auto;order:1;bor
 article .view-options{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));container-type:inline-size}
 article .view-card{
   display:flex;flex:1;flex-direction:column;justify-content:center;
-  gap:9px;min-width:0;min-height:127px;padding:14px 0 6px;border-radius:9px;font-size:12px
+  gap:9px;min-width:0;min-height:52px;padding:14px 0 6px;border-radius:9px;font-size:12px
 }
 article .view-card i{display:none}
 article .view-card svg{display:block;width:23px;height:23px}
@@ -328,3 +323,5 @@ article:has(.source) button small{display:block;font:11px/1.3 Consolas,monospace
 #top .github:is(:hover,:focus-visible){color:var(--cyan);border-color:currentColor;background:#01c2c314}
 @media(max-width:740px){#top .headlabel,#top .divider{display:none}}
 @media(max-width:360px){#top{gap:6px}#top h1{font-size:19px}#top #full{padding-inline:10px}}
+
+header .logo{display:block;width:36px;height:36px;flex:none}

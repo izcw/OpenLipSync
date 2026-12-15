@@ -170,6 +170,8 @@ export function crownLimit(x,y,sin,cos){
 }
 // Landmarks on the actual rigid central incisor, in resting mouth widths.
 export let upperLabialFace;
+// Per-crown coordinates are independent of the hinge and camera.
+const crowns=[];
 function buildArch(lower){
   const widths=lower?[.092,.099,.105,.103,.105,.136,.130]:[.124,.104,.108,.098,.098,.135,.126];
   const total=widths.reduce((sum,w)=>sum+w,0);
@@ -230,7 +232,9 @@ function buildArch(lower){
       const anterior=1-smooth(Math.min(1,index/3));
       const extension=lower?lerp(.008,.019,anterior):lerp(.009,.034,anterior);
       const crownStart=vertices.length;
-      surface(36,26,(u,v)=>{
+      const cols=36,rows=26;
+      crowns.push({start:crownStart/11,cols,rows,index});
+      surface(cols,rows,(u,v)=>{
         const angle=2*Math.PI*u,lat=(v-.5)*Math.PI;
         // Preserve proximal contact across the visible crown. A broad incisal
         // table with rounded shoulders avoids a pointed silhouette.
@@ -527,12 +531,37 @@ export const tongueMotionGLSL=`
     return bendTongue(rest,angle,g,direction);
   }`;
 
+// Compact normalized attributes: root-to-edge, shoulder distance, tooth class.
+const crownCoords=new Uint8Array(oralVertices*3);
+for(const {start,cols,rows,index} of crowns){
+  for(let j=0;j<=rows;j++)for(let i=0;i<=cols;i++){
+    const k=3*(start+j*(cols+1)+i);
+    crownCoords[k]=Math.round(255*j/rows);
+    crownCoords[k+1]=Math.round(255*Math.abs(Math.cos(2*Math.PI*i/cols)));
+    crownCoords[k+2]=Math.min(index,3)*85;
+  }
+}
+
 export function oralRenderer(gl,frontFill=false){
   const program=gl.createProgram();
-  const sources=[[gl.VERTEX_SHADER,`attribute vec3 position,normal,pigment;
-    attribute vec2 joint; uniform mat4 projection; uniform float opening,lipAperture; uniform vec4 tongue; uniform vec2 enamelGain;
+  const sources=[[gl.VERTEX_SHADER,`attribute vec3 position,normal,pigment,crown;
+    attribute vec2 joint; uniform mat4 projection; uniform float opening,lipAperture,fine; uniform vec4 tongue; uniform vec2 enamelGain,archCurve; uniform vec4 upperSample,lowerSample;
     varying vec3 shade;varying mediump vec3 cheekCoord;varying mediump float section;uniform float sectionSide,inspection,showAnatomy; ${tongueMotionGLSL}
     void main(){vec3 p=position;
+      // Recess lateral upper incisors slightly without moving the bite anchor.
+      float lateral=1.-smoothstep(.01,.24,abs(crown.z-.33333));
+      if(fine>.5 && pigment.g>.65){
+        float taper=smoothstep(.45,.95,crown.x);
+        float curve=mix(archCurve.x,archCurve.y,joint.x);
+        float offset=(1.-joint.x)*(.008*lateral+.002*crown.y*crown.y);
+        if(curve>-.5){
+          // Refit the visible cutting line, keeping the central bite fixed.
+          float across=smoothstep(.045,.16,abs(position.x));
+          float weight=.78*(1.-smoothstep(.18,.32,abs(position.x)));
+          offset=mix(offset,across*curve*(1.-2.*joint.x),weight);
+        }
+        p.y-=taper*offset;
+      }
       float angle=atan(opening/.68)*joint.x;
       vec2 yz=p.yz-vec2(-.05,.78);
       p.yz=vec2(cos(angle)*yz.x-sin(angle)*yz.y,sin(angle)*yz.x+cos(angle)*yz.y)+vec2(-.05,.78);
@@ -579,7 +608,51 @@ export function oralRenderer(gl,frontFill=false){
       float wrap=clamp((.65-n.z)/1.65,0.,1.);
       ambient+=fill*(1.-ambient)*mix(.06,.49+.09*joint.x,enamel)
                *(.55+.45*wrap)*(1.-.84*smoothstep(.23,.58,position.z));
-      shade=(albedo*light+vec3(.045+.065*enamel)*sheen+vec3(glaze)*enamel)*ambient;}`],
+      shade=(albedo*light+vec3(.045+.065*enamel)*sheen+vec3(glaze)*enamel)*ambient;
+      if(fine>.5){
+        // Soft frontal source, screened by the lips and the dental arch.
+        float entry=smoothstep(.015,.15,lipAperture);
+        float front=1.-smoothstep(.13,.51,abs(p.x));
+        float reach=entry*front*(1.-smoothstep(.11,.65,p.z));
+        if(enamel>.5){
+          float face=max(-n.z,0.);
+          float tip=smoothstep(.70,.97,crown.x);
+          float shoulder=smoothstep(.52,1.,crown.y);
+          float canine=smoothstep(.34,.67,crown.z);
+          float lower=joint.x;
+          // Wrap diffuse light around contacts, with less exposure below.
+          float soft=reach*(1.-.34*lower);
+          float body=smoothstep(.28,.68,crown.x);
+          vec3 ivory=mix(vec3(.96,.87,.76),vec3(.98,.955,.89),body);
+          ivory-=vec3(.015,.035,.055)*canine;
+          vec3 diffuseShade=ivory*ambient*(.72+.25*diffuse);
+          shade=mix(shade,diffuseShade,.72);
+          shade=mix(shade,ivory,soft*(.09+.14*face+.09*shoulder));
+          // Thin enamel admits some of the darker mouth colour at the edge.
+          shade*=1.-tip*vec3(.14,.11,.075)-.055*shoulder;
+          // Lower lip and corners shelter the arch, especially on small vowels.
+          float sideShadow=smoothstep(.06,.34,abs(p.x));
+          float shelter=.08+.14*(1.-smoothstep(.06,.27,lipAperture));
+          shade*=1.-shelter*lower-.035*canine-sideShadow*(.09+.17*lower);
+          shade+=vec3(.027,.009,.004)*lower*reach;
+          float spec=pow(max(dot(n,normalize(vec3(-.20,-.28,-1.))),0.),10.);
+          shade+=soft*.11*spec*(1.-tip)*(1.-shade);
+          vec4 sampleTone=mix(upperSample,lowerSample,lower);
+          if(sampleTone.a>0.){
+            // Retain the current lighting and specular variation. The measured
+            // rim contrast is an appearance proxy, not optical transmission.
+            vec3 tint=clamp(sampleTone.rgb/vec3(.79,.77,.73),vec3(.72),vec3(1.13));
+            float influence=.78*(1.-.45*canine);
+            shade*=mix(vec3(1.),tint,influence);
+            shade*=1.+influence*tip*(.11-sampleTone.a);
+          }
+        }else{
+          // Warm secondary light on the tongue tip, fading into the throat.
+          shade*=.76+.24*reach;
+          shade+=reach*vec3(.085,.033,.030)*wrap;
+        }
+      }
+    }`],
     [gl.FRAGMENT_SHADER,`precision mediump float; varying vec3 shade;varying mediump vec3 cheekCoord;varying mediump float section;uniform float opacity,wire;
       void main(){if(section>0.)discard;
       if(wire>1.5 && distance(gl_PointCoord,vec2(.5))>.5)discard;
@@ -604,12 +677,14 @@ export function oralRenderer(gl,frontFill=false){
   }
   gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
   const attrs=['position','normal','pigment','joint'].map(name=>gl.getAttribLocation(program,name));
-  const uniforms=Object.fromEntries(['projection','opening','lipAperture','tongue','opacity','wire','sectionSide','inspection','showAnatomy','enamelGain'].map(n=>[n,gl.getUniformLocation(program,n)]));
+  const uniforms=Object.fromEntries(['projection','opening','lipAperture','tongue','opacity','wire','sectionSide','inspection','showAnatomy','enamelGain','fine','upperSample','lowerSample','archCurve'].map(n=>[n,gl.getUniformLocation(program,n)]));
   function buffer(target,data){const b=gl.createBuffer();gl.bindBuffer(target,b);gl.bufferData(target,data,gl.STATIC_DRAW);return b;}
+  const crownLoc=gl.getAttribLocation(program,'crown');
+  const crownBuffer=buffer(gl.ARRAY_BUFFER,crownCoords);
   const vbo=buffer(gl.ARRAY_BUFFER,new Float32Array(vertices));
   const solid=buffer(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(faces)),grid=buffer(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(tongueEdges));
   const points=buffer(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(tonguePoints));
-  return (project,open,tongue,opacity,showGrid,cutaway=false,sectioned=false,tissues=false,exposure=null,lipAperture=open)=>{
+  return (project,open,tongue,opacity,showGrid,cutaway=false,sectioned=false,tissues=false,exposure=null,lipAperture=open,fine=false,dental=null)=>{
     const first=0;
     const origin=project([0,0,0]);
     const mat=[];
@@ -619,9 +694,21 @@ export function oralRenderer(gl,frontFill=false){
     mat.push(...origin,1);
     gl.useProgram(program);gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
     attrs.forEach((loc,i)=>{gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,i===3?2:3,gl.FLOAT,false,44,i*12);});
+    gl.bindBuffer(gl.ARRAY_BUFFER,crownBuffer);
+    gl.enableVertexAttribArray(crownLoc);
+    gl.vertexAttribPointer(crownLoc,3,gl.UNSIGNED_BYTE,true,0,0);
     gl.uniformMatrix4fv(uniforms.projection,false,mat);
     gl.uniform1f(uniforms.sectionSide,sectioned?(mat[2]<=0?1:-1):0);
     gl.uniform1f(uniforms.inspection,Number(cutaway));
+    gl.uniform1f(uniforms.fine,Number(fine));
+    if(fine){
+      const upper=dental?.[0],lower=dental?.[1];
+      gl.uniform2f(uniforms.archCurve,upper?.curve??-1,lower?.curve??-1);
+      if(upper)gl.uniform4fv(uniforms.upperSample,upper.color);
+      else gl.uniform4f(uniforms.upperSample,0,0,0,0);
+      if(lower)gl.uniform4fv(uniforms.lowerSample,lower.color);
+      else gl.uniform4f(uniforms.lowerSample,0,0,0,0);
+    }
     gl.uniform2f(uniforms.enamelGain,exposure?.[0]??1,exposure?.[1]??1);
     gl.uniform1f(uniforms.showAnatomy,Number(cutaway&&tissues));
     gl.uniform1f(uniforms.lipAperture,lipAperture);gl.uniform1f(uniforms.opening,open);gl.uniform4fv(uniforms.tongue,tongue);
@@ -642,6 +729,7 @@ export function oralRenderer(gl,frontFill=false){
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,points);gl.drawElements(gl.POINTS,tonguePoints.length,gl.UNSIGNED_SHORT,0);
     }
     gl.disable(gl.BLEND);gl.disable(gl.DEPTH_TEST);
+    gl.disableVertexAttribArray(crownLoc);
     attrs.forEach(loc=>gl.disableVertexAttribArray(loc));
   };
 }
