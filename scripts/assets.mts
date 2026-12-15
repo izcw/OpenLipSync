@@ -7,6 +7,7 @@ for (const file of [
   'openlipsync.js',
   'openlipsync.d.ts',
   'profile.js',
+  'speech.js',
   'render.js',
   'anatomy.js',
   'dental/tongue.glb',

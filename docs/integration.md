@@ -4,7 +4,7 @@
 
 ## 部署与生命周期
 
-静态部署时保留 `dist/web/` 的相对路径。最小运行集为 `openlipsync.js`、`profile.js`、`render.js`、`anatomy.js`、`dental/` 和人物资料。默认示例还需要 `materials/profile.json` 和 `materials/ayang-front.png`。保留 [素材署名](../web/dental/ATTRIBUTION.md)。Vue/Vite 可以把这些文件放在 public/openlipsync 下。请使用 HTTP(S) 并正确提供 JS 模块的 MIME 类型。
+静态部署时保留 `dist/web/` 的相对路径。最小运行集为 `openlipsync.js`、`profile.js`、`speech.js`、`render.js`、`anatomy.js`、`dental/` 和人物资料。默认示例还需要 `materials/profile.json` 和 `materials/ayang-front.png`。保留 [素材署名](../web/dental/ATTRIBUTION.md)。Vue/Vite 可以把这些文件放在 public/openlipsync 下。请使用 HTTP(S) 并正确提供 JS 模块的 MIME 类型。
 
 ```ts
 import { apiVersion, createOpenLipSync, loadTrack } from '/openlipsync/openlipsync.js';

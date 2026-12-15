@@ -1,3 +1,14 @@
+import { openingShare, speechExposure, guideMovement } from './speech.js';
+export { openingShare, speechExposure } from './speech.js';
+import {
+  oralRenderer,
+  oralVertices,
+  incisalMidpoint,
+  restingBite,
+  upperLabialFace,
+  upperIncisalEdge,
+  crownLimit,
+} from './anatomy.js';
 import type { Frame, Language, Quality } from './openlipsync.js';
 import type {
   Contour,
@@ -49,15 +60,6 @@ interface SolvedRig {
   demoLight?: number;
 }
 // Two observed contours, with smooth interpolation between the measured anchors.
-import {
-  oralRenderer,
-  oralVertices,
-  incisalMidpoint,
-  restingBite,
-  upperLabialFace,
-  upperIncisalEdge,
-  crownLimit,
-} from './anatomy.js';
 const N = 288,
   LIP = 20,
   LAYERS = 44,
@@ -69,54 +71,13 @@ const len = (a: number[]) => Math.hypot(...a);
 const smoothStep = (t: number) => t * t * (3 - 2 * t);
 const clip = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const width = (p: number[][]) => len(diff(p[10], p[0]));
-// Gap and width are relative to a resting mouth width. The same gesture
-// uses the same distribution in every language. Broad vowels recruit the
-// jaw; spread vowels and smiles lift the upper rim more than pursed ones.
-export function openingShare(
-  [gap, span = 1, purse = 0, contact = 0]: number[],
-  expression: number[] = [],
-  tongue: number[] = [],
-) {
-  const smile =
-    ((expression[0] || 0) + (expression[1] || 0) - (expression[2] || 0) - (expression[3] || 0)) * 0.5;
-  const spread = Math.tanh((span - 1) / 0.115);
-  const round = clip(purse / 0.12 + (expression[8] || 0) * 0.6, 0, 1);
-  const blade = (tongue[1] ?? 0.12) - 0.12;
-  return clip(
-    0.408 - 0.31 * gap + 0.095 * spread - 0.047 * round + 0.11 * smile + 0.045 * blade - 0.06 * contact,
-    0.21,
-    0.49,
-  );
-}
-// Visible crown heights in resting mouth widths. Use continuous articulation
-// cues so transitions also work for blended phones and unlabelled tracks.
-export function speechExposure(frame: RigFrame, neutral: number[][], gap: number) {
-  const [guide, span, purse, contact] = frame.dentalGuide ?? frame.guideLips ?? [];
-  const spread = clip(((span ?? width(frame.p) / Math.max(0.001, width(neutral))) - 1) / 0.13, 0, 1);
-  const round = clip((purse ?? (frame.expression?.[8] ?? 0) * 0.1) / 0.1, 0, 1);
-  const bite = clip(contact ?? 0, 0, 1);
-  const tongue = frame.tongue ?? [];
-  const blade = clip(Math.max(tongue[0] ?? 0, tongue[1] ?? 0) - 0.2, 0, 0.8);
-  const smile = clip(((frame.expression?.[0] ?? 0) + (frame.expression?.[1] ?? 0)) * 0.5, 0, 1);
-  const open = smoothStep(clip((gap - 0.09) / 0.19, 0, 1));
-  const narrow = 1 - smoothStep(clip(((guide ?? gap) - 0.045) / 0.09, 0, 1));
-  const show = spread * 0.055 + blade * 0.05 + smile * 0.045;
-  const upper = (0.39 - 0.13 * open + show + 0.022 * narrow + 0.035 * bite) * (1 - 0.61 * round);
-  const lower =
-    (0.205 - 0.075 * open + 0.55 * show + 0.025 * narrow) * (1 - 0.8 * round) * (1 - 0.88 * bite * bite);
-  return {
-    upper: Math.min(0.076 + 0.012 * spread, gap * upper),
-    lower,
-    shift: 0.021 * smoothStep(clip((gap - 0.065) / 0.105, 0, 1)) * (1 - round) * (1 - bite),
-  };
-}
 function frameShare(p: number[][], neutral: number[][], frame: Partial<RigFrame> = {}) {
   const span = Math.max(0.001, width(neutral));
   const gap = Math.max(0, (p[35][1] - p[25][1]) / span);
-  const guide = frame.guideLips;
+  const guide = frame.dentalGuide ?? frame.guideLips;
   return openingShare(
     [
-      Number.isFinite(frame.guideGap) ? 0.55 * gap + 0.45 * frame.guideGap! : gap,
+      Number.isFinite(frame.guideGap) ? 0.55 * gap + 0.45 * (guide?.[0] ?? frame.guideGap!) : gap,
       guide?.[1] ?? width(p) / span,
       guide?.[2] ?? 0,
       guide?.[3] ?? 0,
@@ -2102,7 +2063,7 @@ export function stage(
       tissues = false,
       tongueGrid = true,
       referenceVideo = false,
-      _language: Language = 'zh-CN',
+      language: Language = 'zh-CN',
       exposure: number[] | null = null,
       quality: Quality = 'balanced',
     ) {
@@ -2127,7 +2088,8 @@ export function stage(
       const pts = frame.p,
         aspect = mesh && meshCanvas ? meshCanvas.width / meshCanvas.height : 1;
       const base = s.p ? s : samples[0];
-      let dst;
+      const movement = !resting && !referenceVideo && !inspectLips ? guideMovement(frame, language) : null;
+      let dst: Contour;
       if (resting) dst = closedContour(base.p);
       else if (referenceVideo)
         dst = portraitContour(pts, neutral, base.p, samples, frame.expression, frame.stableShare);
@@ -2141,7 +2103,9 @@ export function stage(
             current = (dst[35][1] - dst[25][1]) / span;
           // Preserve the actor's measured asymmetry. Only blend the central
           // opening; clip the correction near contact before moving both rims.
-          const change = clip((frame.guideGap - current) * 0.32, -0.055, 0.055) * span;
+          const goal = movement?.gap ?? frame.guideGap;
+          const gain = movement?.gain ?? 0.32;
+          const change = clip((goal - current) * gain, -0.105, 0.065) * span;
           for (let j = 1; j < 10; j++) {
             const up = 20 + j,
               down = 40 - j;
@@ -2151,6 +2115,32 @@ export function stage(
             );
             for (const index of [up, up - 20]) dst[index][1] -= (1 - lowerShare) * dy;
             for (const index of [down, down - 20]) dst[index][1] += lowerShare * dy;
+          }
+        }
+        if (movement) {
+          // Roll the wet rim inward more than the dry lip. The two contours
+          // still meet at both corners, in the actor's own lip coordinate system.
+          const axes = lipAxes(base.p);
+          if (axes) {
+            const {
+              center,
+              size,
+              axis: [lateral, vertical, depth],
+            } = axes;
+            const seam = dot(diff(mix(dst[25], dst[35], 0.5), center), vertical);
+            const closure = dst.slice(20).map((point, i) => {
+              const opposite = dst[20 + ((20 - i) % 20)];
+              return 0.5 * dot(diff(opposite, point), vertical);
+            });
+            dst = dst.map((point, i) => {
+              const t = Math.abs(Math.sin((Math.PI * (i % 20)) / 10));
+              const delta = diff(point, center);
+              const x = dot(delta, lateral);
+              const dx = x * (movement.stretch - (i >= 20 ? 0.25 : 0.035) * movement.round * t);
+              const dy = movement.round * (1 - t) * (0.7 * seam + closure[i % 20] * 0.86);
+              const dz = -size * movement.round * (0.014 + 0.043 * t);
+              return point.map((v, k) => v + dx * lateral[k] + dy * vertical[k] + dz * depth[k]);
+            });
           }
         }
         if (frame.tissue || frame.expression) dst = expressionContour(dst, frame, neutral, base.p);
@@ -2206,7 +2196,24 @@ export function stage(
           return p.map((v, k) => v - axis[k] * (lower ? lowerTravel : upperTravel) * weight);
         });
       }
-      const envelope = frame.speechEnvelope ?? 1;
+      if (movement && movement.contact > 0 && aperture > 0.015) {
+        // The lower wet line approaches the upper incisors during /f, v/.
+        // Leave the corners mobile and retain a slit for airflow.
+        const contact = movement.contact * smoothStep(clip((aperture - 0.015) / 0.06, 0, 1));
+        const incisal = mouthOrigin[1] + mouthWidth * upperIncisalEdge[1];
+        const lowerGoal = Math.max(dst[25][1] + 0.028 * mouthWidth, incisal + 0.02 * mouthWidth);
+        const lift = clip(dst[35][1] - lowerGoal, 0, mouthWidth * 0.13) * contact * 0.78;
+        for (let i = 11; i < 20; i++) {
+          const weight = Math.abs(Math.sin((Math.PI * i) / 10)) ** 2;
+          dst[i + 20][1] -= lift * weight;
+          dst[i][1] -= lift * weight * 0.82;
+          dst[i + 20][2] +=
+            weight * contact * (mouthOrigin[2] + mouthWidth * upperIncisalEdge[2] - dst[i + 20][2]) * 0.52;
+        }
+      }
+      const phase = frame.speechEnvelope ?? 1;
+      // Ease in and out of a seal with zero velocity at rest and at release.
+      const envelope = smoothStep(phase);
       if (speech && envelope < 1) {
         const sealed = closedContour(base.p);
         dst = dst.map((p, i) => mix(sealed[i], p, envelope));
@@ -2217,7 +2224,7 @@ export function stage(
       const rounding = inspectLips
         ? clip(inspectLips[2] / 0.115, 0, 1)
         : frame.guideLips
-          ? clip(frame.guideLips[2] / 0.115, 0, 1)
+          ? (movement?.round ?? clip(frame.guideLips[2] / 0.115, 0, 1))
           : clip(
               (1 - width(pts) / Math.max(0.001, width(neutral))) * 4 + (frame.expression?.[8] || 0) * 0.7,
               -1,
@@ -2307,7 +2314,8 @@ export function stage(
       // Project the moving lower edge along the screen-space lip normal.
       // Weak reference highlights are common at portrait resolution.
       const jawFor = (lips: number[][], gap: number, travel: number) => {
-        if (gap <= 0.055) return travel;
+        const threshold = speech ? 0.024 : 0.055;
+        if (gap <= threshold) return travel;
         const span = rotate(diff(base.p[10], base.p[0]), s.r);
         const length = Math.max(0.001, Math.hypot(span[0], span[1]));
         const normal = s.r.slice(3, 6).map((v, k) => (v * span[0] - s.r[k] * span[1]) / length);
@@ -2317,7 +2325,7 @@ export function stage(
           frontal * (1 - 0.87 * Math.max(0, rounding)) * (1 - smoothStep(clip((gap - 0.32) / 0.18, 0, 1)));
         const freeLip = inspectLips ? 1 - inspectLips[3] : 1;
         const weight =
-          smoothStep(clip((gap - 0.055) / 0.082, 0, 1)) *
+          smoothStep(clip((gap - threshold) / (speech ? 0.104 : 0.082), 0, 1)) *
           (speech ? frontal : (signal + (1 - signal) * reveal) * freeLip);
         const edge = dot(diff(lips[35], mouthOrigin), normal) / mouthWidth;
         // Leave the incisal edge above the projected lower wet line.
@@ -2328,7 +2336,7 @@ export function stage(
         const target = edge - Math.min(inspectLips ? 0.06 : referenceVideo ? 0.043 : 0.051, gap * band);
         // Allow the jaw to descend when repositioning both lips uncovers
         // too much lower enamel. Preserve explicit phoneme clearances.
-        let lo = Math.min(0.04, travel),
+        let lo = Math.min(speech ? 0.018 : 0.04, travel),
           hi = inspectLips ? travel : Math.min(0.69, travel + 0.15);
         for (let i = 0; i < 9; i++) {
           const mid = (lo + hi) * 0.5,

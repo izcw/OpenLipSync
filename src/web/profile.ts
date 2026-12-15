@@ -49,45 +49,138 @@ export function interpolate(a: Frame | null, b: Frame | null | undefined, weight
   };
 }
 
+function sealed(frame: Frame, neutral: Track['neutral']) {
+  return (
+    frame.atRest ||
+    (frame.guideGap === 0 && validGuide(frame.guideLips) && frame.guideLips[0] === 0) ||
+    frame.p.every((point, n) => point.every((x, k) => Math.abs(x - neutral[n]?.[k]) < 1e-6))
+  );
+}
+
+function validGuide(guide: Frame['guideLips']): guide is number[] {
+  return !!guide && guide.length >= 4 && guide.every(Number.isFinite);
+}
+
+function aperture(frame: Frame, width: number) {
+  return frame.p.length === 40 ? (frame.p[35][1] - frame.p[25][1]) / width : 0;
+}
+
 export function sampleSpeech(track: Track, i: number, timeMs: number): Frame | null {
-  const span = track.times[i + 1] - track.times[i],
-    frac = span > 0 && span <= 100 ? Math.max(0, Math.min(1, (timeMs - track.times[i]) / span)) : 0;
-  const sourceFrame = track.frames[i];
-  let f = interpolate(sourceFrame, track.frames[i + 1], frac);
-  // Use only already buffered speech. Never delay playback or change
-  // contact timing to anticipate the next tongue and rounding gesture.
-  if (f) {
-    const future = track.frames[i + 2];
-    if (future && track.times[i + 2] - track.times[i] <= 85) {
-      if (f === sourceFrame) f = { ...f };
-      if (f.tongue && future.tongue)
-        f.tongue = f.tongue.map((v, k) => v + 0.16 * (future.tongue![k] - v)) as Frame['tongue'];
-      if (f.guideLips && future.guideLips)
-        f.guideLips = f.guideLips.map((v, k) => (k === 2 ? v + 0.2 * (future.guideLips![k] - v) : v));
-    }
-  }
-  if (f && track.neutral && f.p && !f.occluded) {
-    // Blend articulation cues over nearby buffered samples only. Never
-    // smooth across a sealed frame, or move an actual closure in time.
-    let envelope = 1,
-      total = 0;
-    const guide = [0, 0, 0, 0];
-    for (let j = Math.max(0, i - 3); j <= Math.min(track.frames.length - 1, i + 4); j++) {
-      const dt = Math.abs(track.times[j] - timeMs),
-        other = track.frames[j];
-      if (dt >= 68 || !other?.p || other.occluded) continue;
-      const sealed =
-        other.atRest || other.p.every((p, n) => p.every((x, k) => Math.abs(x - track.neutral[n][k]) < 1e-6));
-      if (sealed) {
+  const { times, frames, neutral } = track;
+  const source = frames[i],
+    next = frames[i + 1];
+  if (!source || source.occluded) return source ?? null;
+  const span = times[i + 1] - times[i];
+  const frac =
+    span > 0 && span <= 100 && !next?.occluded ? Math.max(0, Math.min(1, (timeMs - times[i]) / span)) : 0;
+  const f = { ...interpolate(source, next, frac)! };
+  if (!validGuide(f.guideLips)) delete f.guideLips;
+  if (!neutral) return f;
+
+  // A pause or a missing face splits coarticulation. Do not let a vowel
+  // after a stop round the lips or change the preceding dental contact.
+  const closed = sealed(source, neutral);
+  let envelope = closed
+      ? frac && next && !sealed(next, neutral)
+        ? Math.min(1, (timeMs - times[i]) / 60)
+        : 0
+      : 1,
+    total = 0;
+  const guide = [0, 0, 0, 0];
+  // Use compact kernels in milliseconds. A sample must have zero weight
+  // as it enters/leaves a window, even at a refresh rate above track FPS.
+  const tongue = [0, 0, 0, 0];
+  let purse = 0,
+    lipLead = 0,
+    tongueLead = 0;
+  const window: { frame: Frame; t: number; w: number }[] = [];
+  let sum = 0,
+    first = 0,
+    second = 0,
+    left = 0,
+    right = 0;
+  const kernel = (x: number) => (1 - x) ** 2 * (1 + 2 * x);
+  for (const direction of [-1, 1]) {
+    for (
+      let j = direction < 0 ? i : i + 1;
+      j >= 0 && j < frames.length && Math.abs(j - i) <= 12;
+      j += direction
+    ) {
+      const dt = Math.abs(times[j] - timeMs),
+        other = frames[j];
+      if (dt >= 86 || !other || other.occluded) break;
+      if (sealed(other, neutral)) {
         envelope = Math.min(envelope, dt / 60);
-      } else if (other.guideLips && other.guideLips.length >= 4) {
-        const w = 1 - dt / 68;
+        break;
+      }
+      if (closed) break;
+      const t = times[j] - timeMs;
+      if (t > 0 && t < 64) {
+        const lead = kernel(Math.abs(t - 32) / 32);
+        if (other.tongue) {
+          for (let k = 0; k < 4; k++) tongue[k] += other.tongue[k] * lead;
+          tongueLead += lead;
+        }
+        if (validGuide(other.guideLips)) {
+          purse += other.guideLips[2] * lead;
+          lipLead += lead;
+        }
+      }
+      if (dt < 70 && neutral.length === 40 && other.p.length === 40) {
+        const w = kernel(dt / 70);
+        window.push({ frame: other, t, w });
+        sum += w;
+        first += w * t;
+        second += w * t * t;
+        if (t < 0) left -= w * t;
+        else right += w * t;
+      }
+      if (validGuide(other.guideLips)) {
+        const w = kernel(dt / 86);
         for (let k = 0; k < 4; k++) guide[k] += other.guideLips[k] * w;
         total += w;
       }
     }
-    f = { ...f, speechEnvelope: envelope };
-    if (total && f.guideLips) f.dentalGuide = guide.map((x) => x / total);
+  }
+  if (f.tongue && tongueLead)
+    f.tongue = f.tongue.map(
+      (v, k) => v + (0.16 * (tongue[k] - tongueLead * v)) / Math.max(1, tongueLead),
+    ) as Frame['tongue'];
+  if (f.guideLips && lipLead) {
+    f.guideLips = f.guideLips.slice();
+    f.guideLips[2] += (0.2 * (purse - lipLead * f.guideLips[2])) / Math.max(1, lipLead);
+  }
+  f.speechEnvelope = envelope;
+  if (total && f.guideLips)
+    f.dentalGuide = guide.map((v, k) => {
+      // Labiodental contact is shorter than the span and purse gestures.
+      const retain = k === 3 ? 0.54 : k === 2 ? 0.08 : 0.09;
+      return retain * f.guideLips![k] + ((1 - retain) * v) / total;
+    });
+  // Local linear regression attenuates the encoder's alternating 25 Hz
+  // phases. Preserve a constant-speed gesture even for irregular timestamps.
+  // Taper at the edges instead of borrowing a pose across a closure.
+  const det = sum * second - first * first;
+  if (det > 1e-5 && left > 0 && right > 0) {
+    const support = Math.min(1, left / 14, right / 14);
+    const [a, b] = [neutral[0], neutral[10]];
+    const width = Math.max(1e-4, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]));
+    let velocity = 0;
+    for (const point of window) {
+      velocity += (aperture(point.frame, width) * point.w * (sum * point.t - first)) / det;
+      point.w *= (second - first * point.t) / det;
+    }
+    const blend = 0.64 * support;
+    f.p = f.p.map((p, j) => {
+      const fit: typeof p = [0, 0, 0];
+      for (const { frame, w } of window) {
+        const q = frame.p[j];
+        for (let k = 0; k < 3; k++) fit[k] += w * q[k];
+      }
+      for (let k = 0; k < 3; k++) fit[k] = p[k] + blend * (fit[k] - p[k]);
+      return fit;
+    });
+    f.apertureVelocity = support * Math.tanh(700 * velocity);
   }
   return f;
 }

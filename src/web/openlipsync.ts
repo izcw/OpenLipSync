@@ -29,6 +29,8 @@ export interface Frame {
   tissue?: number[][];
   speechEnvelope?: number;
   dentalGuide?: number[];
+  /** Signed opening velocity normalized to [-1, 1], calculated from buffered speech. */
+  apertureVelocity?: number;
   stableShare?: { upper: number; confidence: number };
 }
 export interface Track {
@@ -167,7 +169,7 @@ export async function createOpenLipSync({
       false,
       false,
       reference,
-      'zh-CN',
+      frame.language ?? 'zh-CN',
       null,
       quality,
     );

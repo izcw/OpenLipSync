@@ -76,6 +76,8 @@
     "dist/bindings",
     "dist/web/openlipsync.js",
     "dist/web/openlipsync.d.ts",
+    "dist/web/speech.js",
+    "dist/web/speech.d.ts",
     "dist/web/profile.js",
     "dist/web/profile.d.ts",
     "dist/web/anatomy.js",
