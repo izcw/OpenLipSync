@@ -19,7 +19,10 @@ npm run preview
 | --- | --- |
 | `src/web/openlipsync.ts` | SDK 公共接口、输入校验和生命周期 |
 | `src/web/profile.ts`、`capture.ts`、`speech.ts` | 轨迹校验、采样、缺帧处理和发音动作 |
-| `src/web/render.ts`、`anatomy.ts` | WebGL 合成、嘴唇曲面、口腔解剖和材质 |
+| `src/web/retarget.ts`、`geometry.ts` | 口型重定向、轮廓插值和坐标投影 |
+| `src/web/surface.ts`、`anatomy.ts` | 唇部网格、口腔内壁、舌体、牙冠和下颌 |
+| `src/web/material.ts` | 人物专属材质、牙色校准和视频光照估计 |
+| `src/web/render.ts`、`webgl.ts` | 解算同一帧的模型与人物姿态，管理着色器、纹理和缓冲区 |
 | `src/web/app.ts`、`stream.ts` | 工作台和实时播放 |
 | `src/web/demo.ts`、`timing.ts`、`articulation.ts` | 例音选择、录音对齐和三维发音演示 |
 | `src/bindings/`、`examples/` | 宿主组件、挂载会话和接入示例 |
