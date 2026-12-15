@@ -1,3 +1,4 @@
+import { evidence } from '../scripts/workspace.mts';
 // Independently measure the visible aperture left by the actual WebGL stencil.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -119,7 +120,7 @@ import { chromium } from 'playwright-core';
       return rows;
     });
     if (rows.length !== 324) throw Error('参考样片帧数不符');
-    const out = path.resolve(process.cwd(), '../../output/口型网格实验/验收/三维口裂逐帧.csv');
+    const out = path.join(evidence, '三维口裂逐帧.csv');
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, 'frame,ms,ref_gap,mesh_gap\n' + rows.map((r) => r.join(',')).join('\n') + '\n');
     const mae = rows.reduce((sum, r) => sum + Math.abs(r[2] - r[3]), 0) / rows.length;

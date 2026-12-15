@@ -19,6 +19,7 @@
   "scripts": {
     "dev": "npm run build:web && npm run assets && vite examples --host 127.0.0.1",
     "watch": "tsc -b tsconfig.build.json tsconfig.cli.json --watch",
+    "doctor": "node scripts/doctor.ts",
     "workbench": "pwsh -NoProfile -File ./start.ps1",
     "build:web": "tsc -b tsconfig.build.json tsconfig.cli.json --stopBuildOnErrors && node scripts/static.mts",
     "build": "npm run build:web && npm run assets && vite build examples",
@@ -35,6 +36,7 @@
     "test:frameworks": "node tests/verify-frameworks.ts",
     "test:package": "node tests/verify-package.mts",
     "test:lab": "npm run test:quality && node tests/verify-stream.ts && npm run test:voices && node tests/verify-demo.ts && node tests/verify-incisors.ts && node tests/verify-long.ts && node tests/verify-mesh.ts && npm run test:playback",
+    "test:workbench": "npm run test:lab && node tests/verify.ts --layout",
     "test:playback": "node tests/verify-playback.ts",
     "test:quality": "node tests/verify-quality.ts",
     "test:voices": "node tests/verify-voices.ts",

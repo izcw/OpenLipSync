@@ -5,7 +5,9 @@ declare const result: HTMLCanvasElement;
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-const folder = '../../output/口型网格实验/验收/' + (process.argv[2] || 'quality');
+import { join } from 'node:path';
+import { evidence, portraits } from '../scripts/workspace.mts';
+const folder = join(evidence, process.argv[2] || 'quality');
 fs.mkdirSync(folder, { recursive: true });
 (async () => {
   const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-swiftshader'] });
@@ -142,7 +144,7 @@ fs.mkdirSync(folder, { recursive: true });
         fs.writeFileSync(folder + '/' + key + t + '.png', Buffer.from(img, 'base64'));
       }
     }
-    await p.setInputFiles('#photos', '../../output/数字人动作/阿央/正面嘴型参考/01-自然闭口.png');
+    await p.setInputFiles('#photos', join(portraits, '01-自然闭口.png'));
     await p.waitForFunction(() => document.querySelector<HTMLElement>('#samples')!.textContent === '1 张');
     await p.waitForTimeout(300);
     assert.equal(await p.locator('#actorStatus').textContent(), '角色校准完成');

@@ -1,3 +1,4 @@
+import { evidence } from '../scripts/workspace.mts';
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 (async () => {
@@ -54,7 +55,7 @@ import assert from 'node:assert/strict';
     }
     assert(shots.every((s) => s.equals(shots[0])));
     assert(!models[0].equals(models[1]) && !models[1].equals(models[2]));
-    await p.locator('.panels').screenshot({ path: '../../output/口型网格实验/验收/联动-x.png' });
+    await p.locator('.panels').screenshot({ path: evidence + '/联动-x.png' });
     await p.reload();
     await ready();
     assert.equal(await p.inputValue('#follow input:checked'), 'reference');

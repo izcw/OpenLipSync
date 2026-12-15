@@ -4,8 +4,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-const root = path.resolve(process.cwd(), '../..');
-const out = path.join(root, 'output', '口型网格实验', '验收');
+import { data, evidence as out, ffmpeg } from './workspace.mts';
 fs.mkdirSync(out, { recursive: true });
 (async () => {
   const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-swiftshader'] });
@@ -35,7 +34,7 @@ fs.mkdirSync(out, { recursive: true });
     );
     const name = path.join(out, star ? '星云驱动阿央-同帧实录.mp4' : '阿央-网格驱动-同声实录.mp4');
     writer = spawn(
-      path.join(root, 'tools', 'ffmpeg', 'ffmpeg.exe'),
+      ffmpeg,
       [
         '-y',
         '-loglevel',
@@ -47,7 +46,7 @@ fs.mkdirSync(out, { recursive: true });
         '-i',
         'pipe:0',
         '-i',
-        path.join(root, 'output', '口型网格实验', id, 'clip.mp4'),
+        path.join(data, id, 'clip.mp4'),
         '-map',
         '0:v:0',
         '-map',

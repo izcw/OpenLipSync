@@ -1,3 +1,4 @@
+import { longClips } from './references.js';
 import { loadOralModel } from './anatomy.js';
 import { loadProfile, lastFrame, sampleSpeech } from './profile.js';
 import { portraitMaterial, stage, topology, enamelExposure } from './render.js';
@@ -6,6 +7,7 @@ import { control as $, errorMessage } from './dom.js';
 import { stabilizeCapture, bridgeOcclusions } from './capture.js';
 import type { Track, Frame, Language, Quality } from './openlipsync.js';
 import type { Demo, MaterialSample } from './types.js';
+import { prepareDemo, articulate } from './demo.js';
 type Operation = () => Promise<unknown>;
 type Realtime = Awaited<ReturnType<typeof startStream>>;
 type PhoneGroups = Record<string, Record<string, string>>;
@@ -178,11 +180,6 @@ const people = new Map<string, Person>([
   ],
 ]);
 const actions = new Map<string, Person>();
-const longClips: Record<string, [string, string]> = {
-  zhStudio: ['17750a77533b4c56108c0d8d98c1f11b', '普通话 · 央视龙洋访谈与主持选段 · 01:07'],
-  hkStudio: ['044b75a935e3b330720a0062f6005efa', '粤语 · 莊芷晴访谈选段 · 00:12'],
-  enStudio: ['8abb53191f30c1fff53f0157bf59da76', '美式英语 · VOA English in a Minute · 女主持合辑 · 01:16'],
-};
 // Earlier versions also saved built-in clips as uploads.
 const retiredClips = new Set([
   'b755025252840bf4453ec281fcc3f22a',
@@ -697,7 +694,6 @@ $('follow').onchange = () => {
 const examples = new Map<string, Demo>(),
   phoneGroups = new Map<Language, PhoneGroups>();
 const voice = $('demoVoice');
-import { prepareDemo, articulate } from './demo.js';
 const slow = $('slowDemo');
 slow.onchange = () => {
   voice.playbackRate = slow.checked ? 0.65 : 1;

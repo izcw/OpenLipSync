@@ -2,7 +2,8 @@ import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-const out = '../../output/口型网格实验/验收/';
+import { evidence, portraits } from '../scripts/workspace.mts';
+const out = evidence + path.sep;
 (async () => {
   const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-swiftshader'] });
   try {
@@ -47,7 +48,7 @@ const out = '../../output/口型网格实验/验收/';
       await shot(55);
       await p.locator('.panels').screenshot({ path: out + '联动-' + k + '.png' });
     }
-    const dir = '../../output/数字人动作/阿央/正面嘴型参考/';
+    const dir = portraits;
     await p.setInputFiles(
       '#photos',
       fs

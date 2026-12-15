@@ -5,7 +5,8 @@ import subprocess
 import sys
 
 import numpy as np
-from calibrate_lip_travel import ROOT, STORE
+from calibrate_lip_travel import STORE
+from lab_paths import FFMPEG
 from mandarin import Pronunciation, aperture_curve
 
 def calibrate(lang):
@@ -21,7 +22,7 @@ def calibrate(lang):
         if not table.exists() or not row['text']:
             continue
         audio_path=STORE/row['audio_path'] if row.get('audio_path') else path
-        pcm=subprocess.check_output([str(ROOT/'tools/ffmpeg/ffmpeg.exe'),'-loglevel','error','-i',str(audio_path),'-vn','-ac','1','-ar','16000','-f','s16le','pipe:1'])
+        pcm=subprocess.check_output([str(FFMPEG),'-loglevel','error','-i',str(audio_path),'-vn','-ac','1','-ar','16000','-f','s16le','pipe:1'])
         guide=Pronunciation(row['text'],voice,calibrated=False)
         indices=[]
         guide.align(pcm,complete=True,cursors=indices)

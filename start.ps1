@@ -9,16 +9,37 @@ try {
 } finally {
     Pop-Location
 }
-$workspace = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$protectedKey = Join-Path $workspace 'experiments/口型驱动对比/config/ayang-live-key.dpapi'
+$parent = Split-Path -Parent $PSScriptRoot
+$workspace = if ($env:OPENLIPSYNC_WORKSPACE) {
+    (Resolve-Path -LiteralPath $env:OPENLIPSYNC_WORKSPACE).Path
+} elseif ((Split-Path -Leaf $parent) -ceq 'experiments') {
+    Split-Path -Parent $parent
+} else {
+    Join-Path $PSScriptRoot '.local'
+}
+$python = if ($env:OPENLIPSYNC_PYTHON) {
+    $env:OPENLIPSYNC_PYTHON
+} else {
+    Join-Path $workspace 'tools/py-VideoMatting/.venv/Scripts/python.exe'
+}
+if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
+    throw '工作台缺少 Python 解释器。请设置 OPENLIPSYNC_PYTHON，或用 npm run preview 运行独立示例。'
+}
 $labKey = Join-Path $workspace 'output/口型网格实验/minimax-key.dpapi'
-$useLabKey = Test-Path -LiteralPath $labKey
-if ($useLabKey) { $protectedKey = $labKey }
-if ($useLabKey -or (!$env:MINIMAX_API_KEY -and (Test-Path -LiteralPath $protectedKey))) {
+$legacyKey = Join-Path $workspace 'experiments/口型驱动对比/config/ayang-live-key.dpapi'
+$protectedKey = if (Test-Path -LiteralPath $labKey) { $labKey } else { $legacyKey }
+$loadedHere = $false
+if (!$env:MINIMAX_API_KEY -and (Test-Path -LiteralPath $protectedKey)) {
     try {
         $secure = Get-Content -LiteralPath $protectedKey | ConvertTo-SecureString
         $env:MINIMAX_API_KEY = [Net.NetworkCredential]::new('', $secure).Password
+        $loadedHere = $true
     } catch { Write-Warning 'MiniMax 凭据不可用。视频驱动仍可使用。' }
 }
-& "$workspace/tools/py-VideoMatting/.venv/Scripts/python.exe" -X utf8 -u "$PSScriptRoot/server.py"
-exit $LASTEXITCODE
+try {
+    & $python -X utf8 -u "$PSScriptRoot/server.py"
+    $code = $LASTEXITCODE
+} finally {
+    if ($loadedHere) { $env:MINIMAX_API_KEY = $null }
+}
+exit $code

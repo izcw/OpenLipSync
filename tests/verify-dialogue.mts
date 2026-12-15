@@ -1,19 +1,12 @@
 // Run from the lab directory after recording round1..3.mp4 in the folder below.
 // Use tracking.track on each 25 fps clip and save the result as roundN.json.
-// node tests/verify-frames.ts --dialogue renders the held-out third clip.
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-Object.defineProperty(globalThis, 'document', {
-  value: { createElement: () => ({ getContext: () => null }) },
-});
-globalThis.fetch = async (url) => {
-  if (!(url instanceof URL) || url.protocol !== 'file:') throw new Error('Expected local model');
-  return new Response(fs.readFileSync(url));
-};
+import { data } from '../scripts/workspace.mts';
 const { portraitContour, referenceContour } = (await import(
   '../dist/web/' + 'render.js'
 )) as typeof import('../src/web/render.js');
-const root = '../../output/口型网格实验/',
+const root = data + '/',
   dir = root + '验收/星云金融/';
 const read = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const samples = read(root + 'ayang/profile.json'),

@@ -1,6 +1,6 @@
 """Recognize Mandarin reference audio locally and align articulation to its original clock."""
 import json
-from pathlib import Path
+from lab_paths import EXPERIMENTS
 import sys
 
 import numpy as np
@@ -9,7 +9,6 @@ import yaml
 
 from mandarin import NEUTRAL, Pronunciation
 
-EXPERIMENTS = Path(__file__).resolve().parents[1]
 MODEL = EXPERIMENTS/'lite-avatar'
 sys.path[:0] = [str(MODEL), str(EXPERIMENTS/'driver-extra/driver-libs')]
 import kaldi_native_fbank as knf

@@ -1,5 +1,5 @@
 """Measure lip contours and separate camera pose from expression."""
-from pathlib import Path
+from lab_paths import ROOT
 import os
 import sys
 
@@ -8,7 +8,6 @@ import numpy as np
 from speech_pose import articulations
 
 
-ROOT = Path(__file__).resolve().parents[2]
 MODELS = ROOT / 'experiments/musetalk15'
 sys.path.insert(0, str(MODELS / 'landmark-libs'))
 os.environ.setdefault('MPLCONFIGDIR', str(MODELS / 'mpl'))

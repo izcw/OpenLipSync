@@ -1,9 +1,11 @@
 * text=auto
+.editorconfig text eol=lf
 .gitignore text eol=lf
 .gitattributes text eol=lf
 *.svg text eol=lf
 *.webp binary
 *.json text eol=lf
+*.yml text eol=lf
 *.html text eol=lf
 *.md text eol=lf
 *.py text eol=lf

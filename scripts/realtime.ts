@@ -1,12 +1,14 @@
+import { evidence } from './workspace.mts';
+import { chromium } from 'playwright-core';
+import path from 'node:path';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+
 declare global {
   interface Window {
     recording?: { bus: MediaStreamAudioDestinationNode; recorder: MediaRecorder; result: Promise<string> };
   }
 }
-import { chromium } from 'playwright-core';
-import path from 'node:path';
-import fs from 'node:fs';
-import assert from 'node:assert/strict';
 const locale = process.argv.find((value) => value.startsWith('--lang='))?.slice(7) ?? 'zh-CN';
 const scripts: Record<string, string> = {
   'zh-CN': '请仔细欣赏，这是展厅里的瓷器。',
@@ -14,7 +16,7 @@ const scripts: Record<string, string> = {
   'en-US': 'Welcome to the gallery.',
 };
 if (!Object.hasOwn(scripts, locale)) throw Error('Unsupported language');
-const out = path.resolve(process.cwd(), '../../output/口型网格实验/验收/realtime', locale);
+const out = path.join(evidence, 'realtime', locale);
 fs.mkdirSync(out, { recursive: true });
 (async () => {
   const browser = await chromium.launch({

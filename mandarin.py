@@ -1,13 +1,12 @@
 """Estimate tongue gestures from pronunciation and the actual speech stream."""
 import json
-from pathlib import Path
+from lab_paths import HERE, ESPEAK
 import subprocess
 import sys
 
 import numpy as np
 
 
-HERE = Path(__file__).resolve().parent
 NEUTRAL = (.08, .12, .13, .10)
 REST_LIPS = (0., 1., 0., 0.)  # gap, width, protrusion and labiodental contact
 
@@ -90,7 +89,7 @@ def phonemes(text, language):
     # between requests. Keep the signal processing in this warm process.
     result = subprocess.run(
         [sys.executable, "-I", "-S", str(HERE / "phoneme_worker.py"), language],
-        cwd=HERE / ".deps/espeakng_loader", input=text.encode(),
+        cwd=ESPEAK, input=text.encode(),
         capture_output=True, timeout=15, check=True)
     header, _, pcm = result.stdout.partition(b"\n")
     rate, starts, phones = json.loads(header)

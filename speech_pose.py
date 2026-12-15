@@ -1,6 +1,6 @@
 """Use the existing speech encoder as a pronunciation prior, without its renderer."""
 from functools import lru_cache
-from pathlib import Path
+from lab_paths import ROOT
 import sys
 from threading import Lock
 
@@ -8,8 +8,6 @@ import numpy as np
 from scipy.signal import resample_poly
 
 _forward_lock = Lock()
-
-ROOT=Path(__file__).resolve().parents[2]
 
 
 @lru_cache(maxsize=1)

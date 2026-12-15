@@ -3,8 +3,7 @@ import type { Frame, Track } from '../src/web/openlipsync.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
-const root = path.resolve(process.cwd(), '../..');
-const out = path.join(root, 'output', '口型网格实验', '验收');
+import { root, evidence as out, portraits } from '../scripts/workspace.mts';
 const media = path.join(root, 'experiments', '口型驱动对比', 'web');
 const origin = 'http://127.0.0.1:18779';
 import assert from 'node:assert/strict';
@@ -1188,7 +1187,7 @@ fs.mkdirSync(out, { recursive: true });
       null,
       { timeout: 180000 },
     );
-    const poses = path.join(root, 'output', '数字人动作', '阿央', '正面嘴型参考');
+    const poses = portraits;
     await page.locator('#photos').setInputFiles(
       fs
         .readdirSync(poses)

@@ -1,3 +1,4 @@
+import { evidence } from '../scripts/workspace.mts';
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 (async () => {
@@ -27,7 +28,7 @@ import assert from 'node:assert/strict';
       await p.evaluate(
         () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))),
       );
-      await p.locator('.panels').screenshot({ path: '../../output/口型网格实验/验收/他-' + t + '.png' });
+      await p.locator('.panels').screenshot({ path: evidence + '/他-' + t + '.png' });
     }
     console.log('trace persistence OK');
     for (const lang of ['zh-CN', 'en-US', 'yue-HK'] as const) {

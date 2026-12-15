@@ -1,17 +1,11 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 // Load the same mesh and contour routines in Node without creating a GPU context.
-Object.defineProperty(globalThis, 'document', {
-  value: { createElement: () => ({ getContext: () => null }) },
-});
-globalThis.fetch = async (url) => {
-  if (!(url instanceof URL) || url.protocol !== 'file:') throw new Error('Expected local model');
-  return new Response(fs.readFileSync(url));
-};
+import { data } from '../scripts/workspace.mts';
 const { portraitContour, closedContour, openingShare } = (await import(
   '../dist/web/' + 'render.js'
 )) as typeof import('../src/web/render.js');
-const root = '../../output/口型网格实验/',
+const root = data + '/',
   dir = root + '验收/真人开口/';
 const samples = JSON.parse(fs.readFileSync(root + 'ayang/profile.json', 'utf8')),
   base = closedContour(samples[0].p);

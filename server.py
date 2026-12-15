@@ -33,12 +33,11 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from tracking import actor_region, find_actor_region, ROOT, detector, measure, predict, track, train_speech
 from mandarin import Pronunciation, gesture, lip_goal, REST_LIPS
 
-HERE = Path(__file__).resolve().parent
+from lab_paths import HERE, FFMPEG as FF
 STORE = ROOT/'output/口型网格实验'
 STORE.mkdir(parents=True, exist_ok=True)
 LIB = ROOT/'experiments/口型驱动对比/web'
 POSES = ROOT/'output/数字人动作/阿央/正面嘴型参考'
-FF = ROOT/'tools/ffmpeg/ffmpeg.exe'
 PORT = 18779
 KEY = os.environ.pop('MINIMAX_API_KEY','')
 LOCK = threading.Lock()

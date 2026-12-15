@@ -180,7 +180,7 @@ mountAvatar(document.body).then(avatar => {
 
 视频中的工作台还需要配套工作区的 Python 环境、FFmpeg、跟踪与语音模型，以及人物和示例素材。仅克隆本仓库可运行上面的独立示例。
 
-在已配置配套资源的工作区中，从 OpenLipSync 仓库根目录执行 `npm run workbench`，打开[本地工作台](http://127.0.0.1:18779/)。
+在仓库根目录运行 `npm run doctor -- --workbench`，按[开发与验证](docs/engineering.md#本地工作台验收)检查配套资源。配置就绪后，执行 `npm run workbench`，打开[本地工作台](http://127.0.0.1:18779/)。
 
 1. 在「动作参考」中选择示例或上传说话视频。
 2. 在「合成预览」中选择人物或上传自己的素材，按空格播放或暂停。
