@@ -7,8 +7,10 @@
 假设应用和 OpenLipSync 在同一父目录，先在应用根目录执行下列命令。换成自己的相对路径即可。
 
 ```sh
+npm --prefix ../OpenLipSync ci
+npm --prefix ../OpenLipSync run build:web
 npm install ../OpenLipSync
-node ../OpenLipSync/bindings/assets.mjs public/openlipsync
+node ../OpenLipSync/scripts/assets.mts public/openlipsync
 ```
 
 脚本将运行时、舌体模型和默认人物复制到指定的静态目录。更新版本后重新复制。子路径部署时设置 sdkUrl，例如 `/museum/openlipsync/openlipsync.js`。仅使用可信的本地模块地址。服务需提供静态文件，不能把脚本、模型或 JSON 路径重写成应用首页。
@@ -51,7 +53,7 @@ export default function Avatar() {
 | profile | 人物 profile.json 的 URL。省略时使用内置阿央。变更后重新创建实例 |
 | sdkUrl | 默认 /openlipsync/openlipsync.js，变更后重新加载 |
 | quality | basic、balanced 或 detail，默认 balanced |
-| input | 每次更新传新对象。支持 pose、track、timeMs、source 和 actor。详见 [类型](../web/openlipsync.d.ts) |
+| input | 每次更新传新对象。支持 pose、track、timeMs、source 和 actor。详见 [类型](../src/web/openlipsync.ts) |
 | @ready / onReady | 初始化后收到 Player。高频播放可直接调用 player.draw，避免每帧更新组件树 |
 | @error / onError | 加载或绘制失败时收到错误，宿主可切换回原画 |
 

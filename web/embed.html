@@ -9,15 +9,4 @@ button{background:#01c2c3;color:#111;border:0;padding:9px 18px;border-radius:20p
 <main><h1>OpenLipSync</h1><p id="status" role="status">正在加载人物…</p>
 <canvas></canvas><label>开口幅度<input disabled type="range" min="0" max="0.32" value="0" step=".005"></label>
 <button disabled>复位</button></main>
-<script type="module">
-const status=document.querySelector('#status'),slider=document.querySelector('input'),reset=document.querySelector('button');
-try{
-  const {createOpenLipSync}=await import('./openlipsync.js');
-  const player=await createOpenLipSync({canvas:document.querySelector('canvas')});
-  slider.oninput=()=>player.draw({pose:{gap:slider.valueAsNumber}});
-  reset.onclick=()=>{slider.value=0;player.draw()};
-  slider.disabled=reset.disabled=false;
-  status.textContent='拖动滑块，直接驱动阿央的三维口型。';
-  window.addEventListener('pagehide',e=>{if(!e.persisted)player.dispose()});
-}catch(e){status.textContent='初始化失败 · '+e.message}
-</script></html>
+<script type="module" src="./embed.js"></script></html>

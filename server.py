@@ -527,7 +527,7 @@ async def speech_stream(body:Speech):
     async def packets():
         proc=None
         try:
-            proc=await asyncio.create_subprocess_exec('node',str(HERE/'bidi.mjs'),
+            proc=await asyncio.create_subprocess_exec('node',str(HERE/'scripts/bidi.mts'),
                 stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
                 env={**os.environ,'MINIMAX_API_KEY':KEY,'RIG_VOICE':VOICES[body.language][1],'RIG_BOOST':VOICES[body.language][2]},creationflags=subprocess.CREATE_NO_WINDOW,
                 limit=8*1024*1024)
@@ -574,7 +574,20 @@ async def speech_stream(body:Speech):
                              headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
 
 
-app.mount('/',StaticFiles(directory=HERE/'web',html=True))
+WEB = HERE / 'dist/web'
+if not (WEB / 'app.js').is_file():
+    raise RuntimeError('请在 OpenLipSync 目录执行 npm ci 和 npm run build:web。')
+
+
+@app.middleware('http')
+async def revalidate_modules(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path == '/' or request.url.path.endswith(('.js', '.html', '.css')):
+        response.headers['Cache-Control'] = 'no-cache'
+    return response
+
+
+app.mount('/',StaticFiles(directory=WEB,html=True))
 if __name__=='__main__':
     initialize()
     if KEY:

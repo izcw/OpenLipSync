@@ -84,7 +84,7 @@ if __name__=='__main__':
     for language in sys.argv[1:]:
         calibrate(language)
 
-# Recreate the inputs for node verify-travel.mjs from the local speaker holdout.
+# Recreate the inputs for node tests/verify-travel.mts from the local speaker holdout.
 def export_holdout():
     from tracking import track
     out = STORE.parent / '验收' / '真人开口'

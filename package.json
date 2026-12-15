@@ -3,28 +3,44 @@
   "private": true,
   "version": "1.0.0",
   "exports": {
-    "./vue": {
-      "types": "./bindings/vue.d.ts",
-      "default": "./bindings/vue.mjs"
+    ".": {
+      "types": "./dist/web/openlipsync.d.ts",
+      "import": "./dist/web/openlipsync.js"
     },
     "./react": {
-      "types": "./bindings/react.d.ts",
-      "default": "./bindings/react.mjs"
+      "types": "./dist/bindings/react.d.ts",
+      "import": "./dist/bindings/react.js"
+    },
+    "./vue": {
+      "types": "./dist/bindings/vue.d.ts",
+      "import": "./dist/bindings/vue.js"
     }
   },
   "scripts": {
-    "dev": "vite examples --host 127.0.0.1",
-    "build": "vite build examples",
-    "test": "node verify-frameworks.cjs",
-    "assets": "node bindings/assets.mjs examples/public/openlipsync",
-    "predev": "npm run assets",
-    "prebuild": "npm run assets",
-    "typecheck": "tsc --noEmit --strict --moduleResolution bundler --module esnext --target es2022 bindings/vue.d.ts bindings/react.d.ts",
-    "pretest": "npm run typecheck && npm run build"
+    "dev": "npm run build:web && npm run assets && vite examples --host 127.0.0.1",
+    "watch": "tsc -p tsconfig.build.json --watch",
+    "workbench": "pwsh -NoProfile -File ./start.ps1",
+    "build:web": "tsc -p tsconfig.build.json && node scripts/static.mts",
+    "build": "npm run build:web && npm run assets && vite build examples",
+    "preview": "vite preview --host 127.0.0.1 --outDir dist/web --port 8080 --strictPort",
+    "assets": "node scripts/assets.mts examples/public/openlipsync",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.tools.json && tsc -p tsconfig.tests.json",
+    "lint": "eslint src examples scripts tests eslint.config.mts",
+    "format": "prettier --write src examples scripts tests eslint.config.mts \"*.json\"",
+    "format:check": "prettier --check src examples scripts tests eslint.config.mts \"*.json\"",
+    "check": "npm run format:check && npm run lint && npm test",
+    "test": "npm run typecheck && npm run test:unit && npm run build && npm run test:sdk && npm run test:frameworks",
+    "test:unit": "node --test tests/unit/*.test.ts",
+    "test:sdk": "node tests/verify-sdk.ts",
+    "test:frameworks": "node tests/verify-frameworks.ts",
+    "test:lab": "npm run test:quality && npm run test:voices && node tests/verify-demo.ts && node tests/verify-incisors.ts && node tests/verify-long.ts",
+    "test:quality": "node tests/verify-quality.ts",
+    "test:voices": "node tests/verify-voices.ts",
+    "prepack": "npm run build:web"
   },
   "peerDependencies": {
-    "vue": "^3.3.0",
-    "react": "^18.2.0 || ^19.0.0"
+    "react": "^18.2.0 || ^19.0.0",
+    "vue": "^3.3.0"
   },
   "peerDependenciesMeta": {
     "vue": {
@@ -35,12 +51,41 @@
     }
   },
   "devDependencies": {
-    "vite": "^6.4.0",
-    "vue": "^3.5.0",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^10.17.0",
+    "jiti": "^2.7.0",
+    "playwright-core": "^1.50.0",
+    "prettier": "^3.10.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "playwright-core": "^1.50.0",
-    "@types/react": "^19.0.0",
-    "typescript": "^5.8.0"
-  }
+    "typescript": "^5.8.0",
+    "typescript-eslint": "^8.76.0",
+    "vite": "^6.4.0",
+    "vue": "^3.5.0"
+  },
+  "description": "TypeScript browser SDK and WebGL workbench for real-time digital human lip sync",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "files": [
+    "dist/bindings",
+    "dist/web/openlipsync.js",
+    "dist/web/openlipsync.d.ts",
+    "dist/web/profile.js",
+    "dist/web/profile.d.ts",
+    "dist/web/anatomy.js",
+    "dist/web/anatomy.d.ts",
+    "dist/web/render.js",
+    "dist/web/render.d.ts",
+    "dist/web/types.js",
+    "dist/web/types.d.ts",
+    "dist/web/dental",
+    "dist/web/materials",
+    "dist/web/logo.svg",
+    "scripts/assets.mts"
+  ]
 }

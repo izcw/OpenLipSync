@@ -1,4 +1,4 @@
-"""Re-detect the visible face in each panel of verify-frames.cjs output."""
+"""Re-detect the visible face in each panel of tests/verify-frames.ts output."""
 import csv
 from argparse import ArgumentParser
 from pathlib import Path

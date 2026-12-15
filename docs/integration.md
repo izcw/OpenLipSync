@@ -4,12 +4,13 @@
 
 ## 部署与生命周期
 
-静态部署时保留 `web/` 的相对路径。最小运行集为 `openlipsync.js`、`profile.js`、`render.js`、`anatomy.js`、`dental/` 和人物资料。默认示例还需要 `materials/profile.json` 和 `materials/ayang-front.png`。保留 [素材署名](../web/dental/ATTRIBUTION.md)。Vue/Vite 可以把这些文件放在 public/openlipsync 下。请使用 HTTP(S) 并正确提供 JS 模块的 MIME 类型。
+静态部署时保留 `dist/web/` 的相对路径。最小运行集为 `openlipsync.js`、`profile.js`、`render.js`、`anatomy.js`、`dental/` 和人物资料。默认示例还需要 `materials/profile.json` 和 `materials/ayang-front.png`。保留 [素材署名](../web/dental/ATTRIBUTION.md)。Vue/Vite 可以把这些文件放在 public/openlipsync 下。请使用 HTTP(S) 并正确提供 JS 模块的 MIME 类型。
 
-```js
+```ts
 import { apiVersion, createOpenLipSync, loadTrack } from '/openlipsync/openlipsync.js';
 if (apiVersion !== 1) throw Error('不支持的 OpenLipSync 版本');
-const canvas = document.querySelector('#avatar');
+const canvas = document.querySelector<HTMLCanvasElement>('#avatar');
+if (!canvas) throw Error('找不到画布');
 const player = await createOpenLipSync({ canvas, quality: 'balanced' });
 player.draw({ pose: { gap: 0.2, spread: 1, teeth: 0.09 } });
 player.setQuality('detail'); // 下一次 draw 生效
@@ -18,7 +19,7 @@ player.draw();               // 恢复静态人物的闭口状态
 ```
 
 - 每个实例使用独立的空 canvas。初始化异步加载素材并画出第一帧。加载失败或 WebGL 不可用时捕获异常，保留原图或原视频。
-- `quality` 可用 `basic`、`balanced`（默认）、`detail`。完整类型见 [声明文件](../web/openlipsync.d.ts)。`dispose()` 可重复调用。销毁后使用新的 canvas 创建实例。
+- `quality` 可用 `basic`、`balanced`（默认）、`detail`。完整类型见 [接口源码](../src/web/openlipsync.ts)。`dispose()` 可重复调用。销毁后使用新的 canvas 创建实例。
 - `draw()` 同步返回绘制是否提交。人物正在跳转、视频未就绪或头姿缺失时返回 false 并保留上一帧。true 不代表嘴已经张开。参数越界或实例已释放会抛错。
 - 同一帧只能选择 `pose` 或 `track`。每次传完整状态，不继承上一帧参数。没有后台定时器。无需每帧重新初始化。
 
@@ -37,7 +38,7 @@ player.draw();               // 恢复静态人物的闭口状态
 
 ## 轨迹和视频
 
-```js
+```ts
 // 使用工作台服务时，audio 与 track 来自同一份整句合成结果。
 const track = await loadTrack('/data/' + speechId + '/track.json');
 let raf;
@@ -52,7 +53,7 @@ audio.onended = () => player.draw();
 
 `times` 是递增的毫秒时间数组，与 `frames` 等长。`neutral` 和帧的 `p` 均为局部坐标中的 40 个三维点，先外唇后内唇，顺序见 [tracking.py](../tracking.py) 的 OUTER 和 INNER。直接使用服务输出，避免把屏幕像素当作局部坐标。语音按相邻帧插值，参考动作传 `source: 'video'` 按呈现时间采样。超过末帧保持最后状态，结束和打断由宿主复位。独立模块不读取参考画面像素，也不执行工作台的参考牙齿亮度采样。
 
-```js
+```ts
 // video 是人物动作视频，motion 是它自己的 track.json。驱动音频独立计时。
 function presented(now, meta) {
   const actor = { video, track: motion, timeMs: meta.mediaTime * 1000 };
@@ -80,6 +81,6 @@ let callback = video.requestVideoFrameCallback(presented);
 
 照片第一张用自然闭口正脸。下载 profile.json 及每项 file 指向的图片，保留相对路径，传 `createOpenLipSync({canvas,profile:'/people/one/profile.json'})`。视频人物另保存 track.json 和 `actorFile || 'clip.mp4'`。参考动作只提供运动轨迹，不能替代人物资料。
 
-语音 text 为 1–200 字符，language 为 zh-CN、yue-HK 或 en-US，reference 为有音频及可用拟合数据的参考 ID。调用会使用服务端 MiniMax 凭据并可能计费。HTTP 非成功状态检查 detail。流式响应先发 neutral，再发多个 {start,pcm,stepMs,frames}，最后 done 为 true。start 是 16 kHz 单声道 PCM 的采样点偏移，pcm 是 Base64 小端有符号 16 位数据。第 i 帧时间为 `start / 16 + i * stepMs` 毫秒。收到 error、断流或打断时停止排程并复位。参考 [Web Audio 播放实现](../web/stream.js)。
+语音 text 为 1–200 字符，language 为 zh-CN、yue-HK 或 en-US，reference 为有音频及可用拟合数据的参考 ID。调用会使用服务端 MiniMax 凭据并可能计费。HTTP 非成功状态检查 detail。流式响应先发 neutral，再发多个 {start,pcm,stepMs,frames}，最后 done 为 true。start 是 16 kHz 单声道 PCM 的采样点偏移，pcm 是 Base64 小端有符号 16 位数据。第 i 帧时间为 `start / 16 + i * stepMs` 毫秒。收到 error、断流或打断时停止排程并复位。参考 [Web Audio 播放实现](../src/web/stream.ts)。
 
 本地服务限制 Host 和 POST 来源。不要公开裸服务或把密钥放入浏览器。完整工作台还依赖工作区的模型、音频编码器、人物照片、参考视频和已生成数据，详见 [初始化代码](../server.py)。单独克隆可直接运行静态示例。
