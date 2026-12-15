@@ -165,33 +165,66 @@ def img_width(path):
     return width
 
 
+SPEECH_CONTEXT_MS = 40
+SPEECH_RIDGE = .055
+
+
+def speech_features(pcm, times, context_ms=0):
+    """One encoder pass for both time slices. No extra future audio is needed."""
+    if not context_ms:
+        return articulations(pcm, times)
+    # Sample the predecessor by time, never by array index. Track frames may be
+    # missing, and a streaming packet does not necessarily start on an even phase.
+    combined = np.concatenate((times, np.maximum(0., times - context_ms)))
+    current, previous = np.split(articulations(pcm, combined), 2)
+    return np.hstack((current, previous, current * previous))
+
+
+def recording_samples(reference, pcm, context_ms=SPEECH_CONTEXT_MS):
+    ids = [i for i, f in enumerate(reference['frames'])
+           if f and not f.get('occluded') and reference['times'][i] < len(pcm) / 32]
+    if len(ids) < 12:
+        raise ValueError('有声参考中有效的人脸帧不足。')
+    times = np.asarray(reference['times'])[ids]
+    points = np.asarray([reference['frames'][i]['p'] for i in ids])
+    return speech_features(pcm, times, context_ms), points, times
+
+
+def fit_features(x, poses, neutral, *, context_ms=SPEECH_CONTEXT_MS, ridge=SPEECH_RIDGE):
+    mean = x.mean(axis=0)
+    scale = np.maximum(x.std(axis=0), .001)
+    x = (x - mean) / scale
+    poses = poses.reshape(len(x), -1)
+    baseline = poses.mean(axis=0)
+    penalty = np.eye(x.shape[1]) * len(x) * ridge
+    weights = np.linalg.solve(x.T @ x + penalty, x.T @ (poses - baseline))
+    return dict(mean=mean, scale=scale, weights=weights, baseline=baseline,
+                neutral=neutral, lower=x.min(axis=0), upper=x.max(axis=0),
+                context_ms=np.asarray(context_ms))
+
+
+def project_features(features, fitted):
+    features = (features - fitted['mean']) / fitted['scale']
+    np.clip(features, fitted['lower'] - .5, fitted['upper'] + .5, out=features)
+    return (features @ fitted['weights'] + fitted['baseline']).reshape(-1, 40, 3)
+
+
 def train_speech(reference, pcm):
-    return train_recordings([(reference,pcm)])
+    return train_recordings([(reference, pcm)])
+
 
 def train_recordings(recordings):
     # Extract acoustics per take so no context window straddles a camera cut.
-    neutral=np.asarray(recordings[0][0]['neutral'])
-    target_width=np.linalg.norm(neutral[0]-neutral[10])
-    inputs,outputs=[],[]
-    for ref,audio in recordings:
-        ids=[i for i,f in enumerate(ref['frames']) if f and ref['times'][i]<len(audio)/32]
-        if len(ids)<12:
-            raise ValueError('有声参考中有效的人脸帧不足。')
-        inputs.append(articulations(audio,np.array(ref['times'])[ids]))
-        rest=np.asarray(ref['neutral'])
-        scale=target_width/max(.001,np.linalg.norm(rest[0]-rest[10]))
-        pts=np.asarray([ref['frames'][i]['p'] for i in ids])
-        outputs.append((neutral+(pts-rest)*scale).reshape(len(ids),-1))
-    x=np.concatenate(inputs)
-    poses=np.concatenate(outputs)
-    mean=x.mean(axis=0)
-    scale=np.maximum(x.std(axis=0),.001)
-    x=(x-mean)/scale
-    baseline=poses.mean(axis=0)
-    ridge=np.eye(x.shape[1])*len(x)*.03
-    weights=np.linalg.solve(x.T@x+ridge,x.T@(poses-baseline))
-    return dict(mean=mean,scale=scale,weights=weights,baseline=baseline,
-                neutral=neutral,lower=x.min(axis=0),upper=x.max(axis=0))
+    neutral = np.asarray(recordings[0][0]['neutral'])
+    target_width = np.linalg.norm(neutral[0] - neutral[10])
+    inputs, outputs = [], []
+    for ref, audio in recordings:
+        features, points, _ = recording_samples(ref, audio)
+        inputs.append(features)
+        rest = np.asarray(ref['neutral'])
+        scale = target_width / max(.001, np.linalg.norm(rest[0] - rest[10]))
+        outputs.append(neutral + (points - rest) * scale)
+    return fit_features(np.concatenate(inputs), np.concatenate(outputs), neutral)
 
 
 def predict(pcm, fitted, step_ms=40, *, frame_start=0, frame_count=None):
@@ -205,18 +238,17 @@ def predict(pcm, fitted, step_ms=40, *, frame_start=0, frame_count=None):
     neutral = fitted['neutral']
     if not len(times):
         return dict(frames=[], times=[], neutral=neutral.tolist(), coverage=1)
+    context_ms = int(fitted.get('context_ms', 0))
     if step_ms == 20:
         # Both phases must stay aligned to the *window*, including an odd first frame.
         features = np.empty((len(times), len(fitted['mean'])))
         for phase in range(2):
             rows = slice((frame_start + phase) % 2, None, 2)
             if len(times[rows]):
-                features[rows] = articulations(pcm[phase*640:], times[rows] - phase*20)
+                features[rows] = speech_features(pcm[phase*640:], times[rows] - phase*20, context_ms)
     else:
-        features = articulations(pcm, times)
-    features = (features - fitted['mean']) / fitted['scale']
-    np.clip(features, fitted['lower'] - .5, fitted['upper'] + .5, out=features)
-    poses = (features @ fitted['weights'] + fitted['baseline']).reshape(-1, 40, 3)
+        features = speech_features(pcm, times, context_ms)
+    poses = project_features(features, fitted)
 
     # Silence is measured over the same 40 ms windows, including a short final
     # window. Prefix sums share the overlapping samples of the two 50 Hz phases.

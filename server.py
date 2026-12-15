@@ -66,6 +66,27 @@ def ff(args):
     return result.stdout
 
 
+def synchronized_audio(clip, reference, pcm):
+    """Correct cumulative timestamp gaps introduced by edits and concatenation.
+
+    Keep the original samples for short packet padding. A longer mismatch
+    must not stretch silence over a missing video track or an edited outro.
+    """
+    times = reference.get('times', [])
+    if not pcm or len(times) < 2 or not clip.is_file():
+        return pcm
+    duration = times[-1] + float(np.median(np.diff(times)))
+    drift = abs(len(pcm) / 32 - duration)
+    if drift <= 64 or duration >= 180000:
+        return pcm
+    adjusted = ff(['-i', clip, '-vn', '-af',
+                   'aresample=16000:async=160:min_hard_comp=0.02:first_pts=0',
+                   '-ac', '1', '-f', 's16le', 'pipe:1'])
+    if adjusted and abs(len(adjusted) / 32 - duration) < drift:
+        return adjusted
+    return pcm
+
+
 def bundle(folder, src, audio=None, *, actor=False):
     args=['-i',src]
     if audio:
@@ -84,17 +105,26 @@ def bundle(folder, src, audio=None, *, actor=False):
         pcm=ff(['-i',folder/'clip.mp4','-vn','-ar','16000','-ac','1','-f','s16le','pipe:1'])
     except ValueError:
         pcm=b''
+    pcm = synchronized_audio(clip, data, pcm)
     (folder/'audio.pcm').write_bytes(pcm)
     data['hasAudio']=bool(len(pcm)>3200 and np.frombuffer(pcm,dtype='<i2').std()>10)
     (folder/'track.json').write_text(json.dumps(data,separators=(',',':')),encoding='utf8')
     # Speech fits are prepared only for the curated examples.
 
 
+FIT_NAME = 'speech-fit-v2.npz'
+MOTION_VERSION = 2
+
+
 def save_fit(folder, reference, pcm):
-    params=train_speech(reference,pcm)
-    tmp=folder/('fit-'+uuid.uuid4().hex+'.npz')
-    np.savez(tmp,**params)
-    tmp.replace(folder/'speech-fit.npz')
+    audio = synchronized_audio(folder / 'clip.mp4', reference, pcm)
+    params = train_speech(reference, audio)
+    tmp = folder / ('fit-' + uuid.uuid4().hex + '.npz')
+    try:
+        np.savez(tmp, **params)
+        tmp.replace(folder / FIT_NAME)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def profile(folder, paths, poses=None, region=None):
@@ -278,7 +308,8 @@ def presenter_reference():
     if manifest.is_file():
         sample=json.loads(manifest.read_text(encoding='utf8'))
         folder=resource(sample['reference'])
-        if all((folder/name).is_file() for name in ('track.json','clip.mp4','speech-fit.npz')):
+        if all((folder/name).is_file() for name in ('track.json','clip.mp4')) and any(
+                (folder/name).is_file() for name in (FIT_NAME, 'speech-fit.npz')):
             return sample
     return {}
 
@@ -432,10 +463,16 @@ def _read_fit(folder, versions):
     reference = json.loads((folder / 'track.json').read_bytes())
     if not reference.get('hasAudio') or sum(f is not None for f in reference['frames']) < 12:
         raise HTTPException(400, '当前参考缺少有效语音或人脸帧。')
-    path = folder / 'speech-fit.npz'
-    if not path.exists():
+    path = folder / FIT_NAME
+    legacy = folder / 'speech-fit.npz'
+    # Preserve existing fits and audio files. Import-only archives can still
+    # use a six-feature fit even when the original clip is unavailable.
+    if not (folder / 'clip.mp4').is_file() and legacy.is_file() and not path.is_file():
+        path = legacy
+    else:
+        newest = max(version[1] for version in versions[:-1] if version is not None)
         with LOCK:
-            if not path.exists():
+            if not path.is_file() or path.stat().st_mtime_ns < newest:
                 save_fit(folder, reference, (folder / 'audio.pcm').read_bytes())
     with np.load(path, allow_pickle=False) as data:
         fit = dict(data)
@@ -446,8 +483,11 @@ def _read_fit(folder, versions):
 
 def speech_fit(folder):
     try:
-        fit = folder / 'speech-fit.npz'
+        fit, clip = folder / FIT_NAME, folder / 'clip.mp4'
+        if not clip.is_file() and not fit.is_file():
+            fit = folder / 'speech-fit.npz'
         return _read_fit(folder, (_version(folder / 'track.json'), _version(folder / 'audio.pcm'),
+                                  _version(clip) if clip.is_file() else None,
                                   _version(fit) if fit.is_file() else None))
     except FileNotFoundError as exc:
         raise HTTPException(400, '请先选择有声参考视频。') from exc
@@ -467,8 +507,12 @@ def speech(body:Speech):
         cached=STORE/key/'track.json'
         if cached.exists():
             motion=json.loads(cached.read_text(encoding='utf8'))
-            if motion.get('tongueVersion')!=6:
+            refresh = motion.get('motionVersion') != MOTION_VERSION
+            if refresh or motion.get('tongueVersion') != 6:
                 pcm=ff(['-i',cached.parent/'speech.mp3','-ar','16000','-ac','1','-f','s16le','pipe:1'])
+                if refresh:
+                    # Reuse the exact original waveform, without another TTS call.
+                    motion = predict(pcm, speech_fit(folder), 20)
                 align_tongue(motion,Pronunciation(text,VOICES[body.language][0]),pcm)
                 temp=cached.with_suffix('.tongue.tmp')
                 temp.write_text(json.dumps(motion,separators=(',',':')),encoding='utf8')
@@ -480,6 +524,7 @@ def speech(body:Speech):
 def align_tongue(motion,pronunciation,pcm):
     align_speech_frames(motion['frames'],pronunciation,pcm,complete=True)
     motion['tongueVersion']=6
+    motion['motionVersion'] = MOTION_VERSION
 
 
 def align_speech_frames(frames,pronunciation,pcm,*,complete=False):

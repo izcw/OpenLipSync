@@ -68,6 +68,65 @@ class FitTest(unittest.TestCase):
                 self.assertEqual(part['times'], full['times'][i:i + 6])
 
 
+    def test_context_is_time_based_and_stream_slices_match(self):
+        samples = np.arange(16000, dtype='<i2').tobytes()
+
+        def features(_, times):
+            return np.column_stack((times / 1000, np.ones(len(times))))
+
+        with patch.object(tracking, 'articulations', side_effect=features) as encoder:
+            x = tracking.speech_features(samples, np.array([0., 40., 120., 180.]), 40)
+            encoder.assert_called_once()
+            np.testing.assert_allclose(x[:, 2], [0, 0, .08, .14])
+            np.testing.assert_allclose(x[:, 4], x[:, 0] * x[:, 2])
+            y = np.tile(x[:, :1, None], (1, 40, 3))
+            fit = tracking.fit_features(x, y, np.zeros((40, 3)))
+            full = tracking.predict(samples, fit, 20)
+            for i in (1, 2, 5, 16, 23):
+                part = tracking.predict(samples, fit, 20, frame_start=i, frame_count=11)
+                self.assertEqual(part['frames'], full['frames'][i:i + 11])
+
+    def test_pcm_padding_and_clock_correction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp) / 'clip.mp4'
+            clip.touch()
+            reference = {'times': list(range(0, 2000, 40))}
+            padding = bytes(32 * 2045)
+            drifted = bytes(32 * 2200)
+            aligned = bytes(32 * 2000)
+            with patch.object(server, 'ff', return_value=aligned) as decoder:
+                self.assertIs(server.synchronized_audio(clip, reference, padding), padding)
+                decoder.assert_not_called()
+                self.assertIs(server.synchronized_audio(clip, reference, drifted), aligned)
+                self.assertIn('first_pts=0', ' '.join(map(str, decoder.call_args.args[0])))
+                decoder.return_value = bytes(32 * 2500)
+                self.assertIs(server.synchronized_audio(clip, reference, drifted), drifted)
+
+    def test_cached_audio_can_refresh_without_external_tts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp)
+            body = server.Speech(text='测试', reference='demo', language='zh-CN')
+            with patch.object(server, 'STORE', store), patch.object(server, 'speech_fit', return_value={}), \
+                    patch.object(server, 'synthesize', side_effect=lambda fit, text, key, lang: key):
+                key = server.speech(body)
+            folder = store / key
+            folder.mkdir()
+            (folder / 'track.json').write_text('{"tongueVersion": 6}')
+            (folder / 'speech.mp3').write_bytes(b'voice')
+            pcm = bytes(640)
+            model = Mock(locale='zh-CN', **{'align.return_value': []})
+            with patch.object(server, 'STORE', store), patch.object(server, 'speech_fit', return_value={}), \
+                    patch.object(server, 'ff', return_value=pcm), patch.object(server, 'Pronunciation', return_value=model), \
+                    patch.object(server, 'predict', return_value={'frames': []}) as predict, \
+                    patch.object(server.requests, 'post', side_effect=AssertionError('unexpected TTS')):
+                self.assertEqual(server.speech(body), {'id': key})
+                self.assertEqual(server.speech(body), {'id': key})
+                predict.assert_called_once_with(pcm, {}, 20)
+            self.assertEqual((folder / 'speech.mp3').read_bytes(), b'voice')
+            result = json.loads((folder / 'track.json').read_bytes())
+            self.assertEqual(result['motionVersion'], server.MOTION_VERSION)
+
+
 class StreamingTest(unittest.IsolatedAsyncioTestCase):
     async def test_tiny_first_packet_and_unaligned_last_packet(self):
         pcm = np.arange(83013, dtype='<i2').tobytes()
