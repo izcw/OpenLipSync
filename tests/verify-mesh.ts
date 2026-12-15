@@ -10,13 +10,13 @@ import { chromium } from 'playwright-core';
     await page.goto('http://127.0.0.1:18779/');
     const rows = await page.evaluate(async () => {
       const { stage, topology } = await import('./render.js');
-      const [track, profile] = await Promise.all(
-        ['demo/track.json', 'ayang/profile.json'].map(async (name) => (await fetch('/data/' + name)).json()),
-      );
+      const { loadProfile } = await import('./profile.js');
+      const { loadTrack } = await import('./openlipsync.js');
+      const [track, profile] = await Promise.all([
+        loadTrack('/data/demo/track.json'),
+        loadProfile('/data/ayang/profile.json'),
+      ]);
       const sample = profile[0];
-      sample.image = new Image();
-      sample.image.src = '/data/ayang/' + sample.file;
-      await sample.image.decode();
       const [mesh, portrait] = [0, 1].map(() => {
         const c = document.createElement('canvas');
         c.style.cssText = 'position:fixed;left:-4000px;width:640px;height:480px';
@@ -129,6 +129,7 @@ import { chromium } from 'playwright-core';
     });
     if (rows.length !== 324) throw Error('参考样片帧数不符');
     const out = path.resolve(process.cwd(), '../../output/口型网格实验/验收/三维口裂逐帧.csv');
+    fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(out, 'frame,ms,ref_gap,mesh_gap\n' + rows.map((r) => r.join(',')).join('\n') + '\n');
     const mae = rows.reduce((sum, r) => sum + Math.abs(r[2] - r[3]), 0) / rows.length;
     console.log({ frames: rows.length, meanApertureError: mae });

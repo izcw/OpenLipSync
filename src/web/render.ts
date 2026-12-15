@@ -149,19 +149,26 @@ const rotate = (p: number[], m: number[]) =>
   [0, 3, 6].map((i) => m[i] * p[0] + m[i + 1] * p[1] + m[i + 2] * p[2]);
 export const topology = { anchors: 40, vertices: N * totalRings, oralVertices };
 
+// Catmull-Rom evaluation for the fixed 20-point contours. Avoid allocating
+// neighbour lists and closures for every column of each projected surface.
+function cubic(a: number, b: number, c: number, d: number, t: number) {
+  return (
+    0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (-a + 3 * b - 3 * c + d) * t * t * t)
+  );
+}
 function curve(points: number[][], index: number, offset: number) {
   const f = (index * 20) / N,
     i = Math.floor(f),
     t = f - i;
-  const [a, b, c, d] = [-1, 0, 1, 2].map((k) => points[offset + ((i + k + 20) % 20)]);
-  return b.map(
-    (v, j) =>
-      0.5 *
-      (2 * v +
-        (-a[j] + c[j]) * t +
-        (2 * a[j] - 5 * v + 4 * c[j] - d[j]) * t * t +
-        (-a[j] + 3 * v - 3 * c[j] + d[j]) * t * t * t),
-  );
+  const a = points[offset + ((i + 19) % 20)],
+    b = points[offset + (i % 20)],
+    c = points[offset + ((i + 1) % 20)],
+    d = points[offset + ((i + 2) % 20)];
+  return [
+    cubic(a[0], b[0], c[0], d[0], t),
+    cubic(a[1], b[1], c[1], d[1], t),
+    cubic(a[2], b[2], c[2], d[2], t),
+  ];
 }
 const triangles: number[] = [],
   lines: number[] = [],
@@ -1088,7 +1095,10 @@ function webgl(canvas: HTMLCanvasElement, frontFill = false) {
       TextureImage,
       { tex: WebGLTexture; width: number; height: number; revision?: number }
     >();
-  let opticalTexture: WebGLTexture | undefined;
+  let opticalTexture: WebGLTexture | undefined,
+    opticalWidth = 0,
+    opticalHeight = 0;
+  const opticalRect = new Float32Array(4 * 7);
   const opticalStep = un('opticalStep');
   const blank = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, blank);
@@ -1182,7 +1192,7 @@ function webgl(canvas: HTMLCanvasElement, frontFill = false) {
     clear(color: [number, number, number], source: Portrait | null = null) {
       uploadedVideo = null;
       bind();
-      const size = canvas.getBoundingClientRect(),
+      const size = source?.width && source?.height ? source : canvas.getBoundingClientRect(),
         d = Math.min(devicePixelRatio, 2);
       const w = source?.width || Math.max(1, Math.round(size.width * d)),
         h = source?.height || Math.max(1, Math.round(size.height * d));
@@ -1203,18 +1213,24 @@ function webgl(canvas: HTMLCanvasElement, frontFill = false) {
       );
     },
     matchAperture(surface: Float32Array, sigma: number) {
-      const xs = [],
-        ys = [];
+      let left = Infinity,
+        bottom = Infinity,
+        right = -Infinity,
+        top = -Infinity;
       for (let i = 0; i < N; i += 4) {
-        const k = i * 7;
-        xs.push((surface[k] + 1) * canvas.width * 0.5);
-        ys.push((surface[k + 1] + 1) * canvas.height * 0.5);
+        const k = i * 7,
+          px = (surface[k] + 1) * canvas.width * 0.5,
+          py = (surface[k + 1] + 1) * canvas.height * 0.5;
+        left = Math.min(left, px);
+        right = Math.max(right, px);
+        bottom = Math.min(bottom, py);
+        top = Math.max(top, py);
       }
       const pad = 3 * Math.ceil(sigma);
-      const x = Math.max(0, Math.floor(Math.min(...xs)) - pad),
-        y = Math.max(0, Math.floor(Math.min(...ys)) - pad);
-      const w = Math.min(canvas.width, Math.ceil(Math.max(...xs)) + pad) - x,
-        h = Math.min(canvas.height, Math.ceil(Math.max(...ys)) + pad) - y;
+      const x = Math.max(0, Math.floor(left) - pad),
+        y = Math.max(0, Math.floor(bottom) - pad);
+      const w = Math.min(canvas.width, Math.ceil(right) + pad) - x,
+        h = Math.min(canvas.height, Math.ceil(top) + pad) - y;
       if (w < 2 || h < 2) return;
       gl.activeTexture(gl.TEXTURE0);
       if (!opticalTexture) {
@@ -1225,23 +1241,24 @@ function webgl(canvas: HTMLCanvasElement, frontFill = false) {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       } else gl.bindTexture(gl.TEXTURE_2D, opticalTexture);
-      gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGB, x, y, w, h, 0);
-      this.vertices(
-        [
-          [0, 0],
-          [1, 0],
-          [0, 1],
-          [1, 1],
-        ].flatMap(([u, v]) => [
-          (2 * (x + w * u)) / canvas.width - 1,
-          (2 * (y + h * v)) / canvas.height - 1,
-          0,
-          u,
-          v,
-          0,
-          0,
-        ]),
-      );
+      // Keep the framebuffer format. A repeated crop size can reuse its storage.
+      if (w === opticalWidth && h === opticalHeight) {
+        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, x, y, w, h);
+      } else {
+        gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA, x, y, w, h, 0);
+        opticalWidth = w;
+        opticalHeight = h;
+      }
+      for (let i = 0; i < 4; i++) {
+        const k = i * 7,
+          u = i & 1,
+          v = i >> 1;
+        opticalRect[k] = (2 * (x + w * u)) / canvas.width - 1;
+        opticalRect[k + 1] = (2 * (y + h * v)) / canvas.height - 1;
+        opticalRect[k + 3] = u;
+        opticalRect[k + 4] = v;
+      }
+      this.vertices(opticalRect);
       gl.uniform2f(opticalStep, sigma / w, sigma / h);
       gl.enable(gl.BLEND);
       gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -1456,6 +1473,15 @@ function orbitRadius(rest: number[][], local: Projection, cutaway: boolean, oral
   if (cutaway) radius = Math.max(1.24, radius);
   return radius;
 }
+const columns = Array.from({ length: N }, (_, i) => {
+  const theta = (2 * Math.PI * i) / N,
+    side = -Math.cos(theta),
+    vertical = -Math.sin(theta);
+  const lobe = Math.abs(vertical),
+    lower = vertical > 0;
+  const pad = lower ? 0.78 + 0.22 * lobe : 0.62 + 0.38 * Math.exp(-((Math.abs(side) - 0.28) ** 2) / 0.045);
+  return { side, vertical, lobe, lower, pad };
+});
 const ringProfile = Array.from({ length: totalRings }, (_, j) => {
   const back = j > LAYERS,
     skin = j > LIP && !back;
@@ -1480,6 +1506,57 @@ const ringProfile = Array.from({ length: totalRings }, (_, j) => {
     portraitSpread: skin ? 1.95 * t * (1 - t) : 0,
   };
 });
+function projectionAxes(project: Projection, o: number[]) {
+  return [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ].map((p) => diff(project(p), o));
+}
+
+function lipThickness(inner: number[], outer: number[], size: number) {
+  return (
+    clip(Math.hypot(inner[0] - outer[0], inner[1] - outer[1], inner[2] - outer[2]) / size, 0.045, 0.26) * size
+  );
+}
+function lipFullness(tissue: number, size: number, { lower, lobe }: (typeof columns)[number]) {
+  return Math.min(tissue * (lower ? 0.24 : 0.21), 0.024 * size) * lobe;
+}
+
+// The actor uses the front rings only. Project directly to a two-float UV
+// buffer so changing video frames never allocate or upload the hidden shell.
+function fillActorUV(out: Float32Array, sample: Portrait) {
+  const size = width(sample.p),
+    project = (p: number[]) => uv(p, sample);
+  const o = project([0, 0, 0]),
+    axes = projectionAxes(project, o);
+  for (let i = 0; i < N; i++) {
+    const inner = curve(sample.p, i, 20),
+      outer = curve(sample.p, i, 0);
+    const { side, vertical } = columns[i],
+      margin = skinMargin(side, vertical, size, false);
+    const fullness = lipFullness(lipThickness(inner, outer, size), size, columns[i]);
+    for (let j = 0; j <= LAYERS; j++) {
+      const { skin, t, section } = ringProfile[j];
+      // No lip motion, jaw collision or nasal relief in the source UV pass.
+      // Match the Float32 rounding of the full vertex projection at each axis.
+      const sx = skin
+        ? outer[0] + (outer[0] + margin[0] - outer[0]) * t
+        : inner[0] + (outer[0] - inner[0]) * t;
+      const sy = skin
+        ? outer[1] + (outer[1] + margin[1] - outer[1]) * t
+        : inner[1] + (outer[1] - inner[1]) * t;
+      const sz = skin
+        ? outer[2] + (outer[2] + margin[2] - outer[2]) * t
+        : inner[2] + (outer[2] - inner[2]) * t - section * fullness;
+      const offset = (j * N + i) * 2;
+      for (let d = 0; d < 2; d++) {
+        const x = Math.fround(Math.fround(o[d]) + sx * axes[0][d]);
+        out[offset + d] = Math.fround(x + sy * axes[1][d]) + sz * axes[2][d];
+      }
+    }
+  }
+}
 // Sample the cubic contours once per angular column. Project directly into the reusable GPU upload.
 // Front and rear surfaces share their boundary vertices. The outer skin patch
 // follows cheek pull, perioral compression and jaw descent, with a fixed border.
@@ -1506,11 +1583,7 @@ function fillSurface(
   const attachmentY = baseY + 0.06;
   const centerAttachment = nose?.profile ? nasalDepth(nose, 0, attachmentY) : 0;
   const upperLipDepth = (rest[5][2] - c[2]) / size;
-  const axes = [
-    [1, 0, 0],
-    [0, 1, 0],
-    [0, 0, 1],
-  ].map((p) => diff(project(p), o));
+  const axes = projectionAxes(project, o);
   const jaw = diff(points[35], rest[35]),
     upper = diff(points[5], rest[5]);
   const portrait = ringCount === LAYERS + 1;
@@ -1520,15 +1593,9 @@ function fillSurface(
     const inner = curve(points, i, 20),
       outer = curve(points, i, 0),
       base = points === rest ? outer : curve(rest, i, 0);
-    const theta = (2 * Math.PI * i) / N,
-      side = -Math.cos(theta),
-      vertical = -Math.sin(theta);
-    const lobe = Math.abs(vertical),
-      lower = vertical > 0;
-    const tissue = clip(len(diff(inner, outer)) / size, 0.045, 0.26) * size;
-    const pad = lower ? 0.78 + 0.22 * lobe : 0.62 + 0.38 * Math.exp(-((Math.abs(side) - 0.28) ** 2) / 0.045);
-    const fullness =
-      Math.min(tissue * (lower ? 0.24 : 0.21), 0.024 * size) * lobe * (1 + lipRoll * (0.4 + 0.85 * rounding));
+    const { side, vertical, lobe, lower, pad } = columns[i];
+    const tissue = lipThickness(inner, outer, size);
+    const fullness = lipFullness(tissue, size, columns[i]) * (1 + lipRoll * (0.4 + 0.85 * rounding));
     const rearDepth = size * (0.032 + (centralLipDepth - 0.032) * lobe);
     const rollVolume = lipRoll * lobe * (0.5 + 0.5 * rounding);
     const rimRadius = Math.min(0.032 * size, tissue * 0.23) * rollVolume;
@@ -1582,39 +1649,42 @@ function fillSurface(
       // Interpolate between the moving vermilion and fixed skin border.
       // A second large displacement here can turn the annulus inside out
       // when the lower lip approaches the chin in an open vowel.
-      const fixedY = ((rim ? outer : base)[1] + margin[1] * t - c[1]) / size;
-      const fixedX = ((rim ? outer : base)[0] + margin[0] * t - c[0]) / size;
-      // Match source scale from the upper lip to the nasal attachment.
-      // Limit the sampled underside only above the attachment.
-      const nasalMask = skin && nose ? smoothStep(clip((0.81 - Math.abs(fixedX)) / 0.26, 0, 1)) : 0;
-      const above = Math.max(0, baseY - fixedY);
-      // Retain a finite sampling slope near the superior border so one row
-      // of dark nostril pixels cannot stretch into a long vertical streak.
-      const cropWeight = nose?.profile ? 0.1 : 0.68;
-      const crop =
-        above && nasalMask ? cropWeight * nasalMask * (above + 0.055 * Math.expm1(-above / 0.055)) : 0;
-      const sampleY = fixedY + crop;
-      // Let the first skin rings travel with the vermilion. Pinning them to the
-      // resting philtrum can pull them across the moving Cupid's bow.
-      const nasalWeight =
-        nasalMask * smoothStep(clip(t / 0.45, 0, 1)) * smoothStep(clip((-sampleY - 0.12) / 0.14, 0, 1));
-      let nasalZ = 0;
-      if (nasalWeight && nose) {
-        nasalZ = nasalDepth(nose, fixedX, sampleY);
-        // Preserve the attachment at the philtrum. Reduce only the forward
-        // relief of the tip and wings relative to that column's nasal base.
-        const attachment = nasalDepth(nose, fixedX, attachmentY);
-        const forwardRelief = Math.max(0, attachment - nasalZ);
-        const blend = smoothStep(clip((baseY + 0.06 - sampleY) / 0.1, 0, 1));
-        if (nose.profile && forwardRelief > 0) {
-          // Keep the measured alar shape across each row, with its central
-          // projection constrained by the character's side silhouette.
-          const centerRelief = centerAttachment - nasalDepth(nose, 0, sampleY);
-          const depth = profileRelief(nose.profile, attachmentY - fixedY);
-          const targetZ = upperLipDepth + nose.profile.baseBehindLip - depth;
-          const scale = clip((centerAttachment - targetZ) / Math.max(0.03, centerRelief), 0, 1);
-          nasalZ += (1 - scale) * forwardRelief * blend;
-        } else nasalZ += 0.44 * forwardRelief * blend;
+      let crop = 0,
+        nasalWeight = 0,
+        nasalZ = 0;
+      if (skin && nose) {
+        const fixedY = ((rim ? outer : base)[1] + margin[1] * t - c[1]) / size;
+        const fixedX = ((rim ? outer : base)[0] + margin[0] * t - c[0]) / size;
+        // Match source scale from the upper lip to the nasal attachment.
+        // Limit the sampled underside only above the attachment.
+        const nasalMask = smoothStep(clip((0.81 - Math.abs(fixedX)) / 0.26, 0, 1));
+        const above = Math.max(0, baseY - fixedY);
+        // Retain a finite sampling slope near the superior border so one row
+        // of dark nostril pixels cannot stretch into a long vertical streak.
+        const cropWeight = nose?.profile ? 0.1 : 0.68;
+        crop = above && nasalMask ? cropWeight * nasalMask * (above + 0.055 * Math.expm1(-above / 0.055)) : 0;
+        const sampleY = fixedY + crop;
+        // Let the first skin rings travel with the vermilion. Pinning them to the
+        // resting philtrum can pull them across the moving Cupid's bow.
+        nasalWeight =
+          nasalMask * smoothStep(clip(t / 0.45, 0, 1)) * smoothStep(clip((-sampleY - 0.12) / 0.14, 0, 1));
+        if (nasalWeight) {
+          nasalZ = nasalDepth(nose, fixedX, sampleY);
+          // Preserve the attachment at the philtrum. Reduce only the forward
+          // relief of the tip and wings relative to that column's nasal base.
+          const attachment = nasalDepth(nose, fixedX, attachmentY);
+          const forwardRelief = Math.max(0, attachment - nasalZ);
+          const blend = smoothStep(clip((baseY + 0.06 - sampleY) / 0.1, 0, 1));
+          if (nose.profile && forwardRelief > 0) {
+            // Keep the measured alar shape across each row, with its central
+            // projection constrained by the character's side silhouette.
+            const centerRelief = centerAttachment - nasalDepth(nose, 0, sampleY);
+            const depth = profileRelief(nose.profile, attachmentY - fixedY);
+            const targetZ = upperLipDepth + nose.profile.baseBehindLip - depth;
+            const scale = clip((centerAttachment - targetZ) / Math.max(0.03, centerRelief), 0, 1);
+            nasalZ += (1 - scale) * forwardRelief * blend;
+          } else nasalZ += 0.44 * forwardRelief * blend;
+        }
       }
       const offset = (j * N + i) * 7;
       out[offset] = o[0];
@@ -1709,10 +1779,14 @@ export function stage(
     pitch = 0,
     zoom = 1,
     drag: number[] | null = null;
-  const cachedUV = new WeakMap<Contour, Float32Array>(),
-    specimenUV = new WeakMap<Contour, Float32Array>();
+  // Playback retains every contour in the track. Keep a single projected
+  // UV grid for the current actor, independent of video length.
+  const actorUV = new Float32Array((LAYERS + 1) * N * 2);
+  let currentProjection: Portrait | undefined;
+  const specimenUV = new WeakMap<Contour, Float32Array>();
   const specimens = new WeakMap<Contour, { anchor: number[]; rim: Rim; rear: number; radius: number[] }>();
   const surface = new Float32Array(topology.vertices * 7),
+    frontSurface = surface.subarray(0, (LAYERS + 1) * N * 7),
     view = new Float32Array(surface.length);
   const cover = new Float32Array((sectionRings * N + 1) * 7);
   const lining = new Float32Array((liningSteps + 1) * N * 7);
@@ -1769,32 +1843,54 @@ export function stage(
     renderer.vertices(lining);
     renderer.draw(liningBands, [0.33, 0.137, 0.145], null, null, 0, false, false, true);
   }
-  function nativeCoordinates(sample: Portrait, specimen = false) {
-    const cache = specimen ? specimenUV : cachedUV;
-    if (!cache.has(sample.p)) {
-      const rim = specimen ? specimenRim(sample.p, width(sample.p)) : null;
-      fillSurface(
-        surface,
-        sample.p,
-        sample.p,
-        (p) => [...uv(p, sample), 0],
-        null,
-        null,
-        null,
-        specimen ? sample.nasalSurface : null,
-        rim,
-        true,
-      );
-      const mat = new Float32Array(topology.vertices * 2);
-      for (let j = 0; j < topology.vertices; j++) {
-        mat[j * 2] = surface[j * 7];
-        mat[j * 2 + 1] = surface[j * 7 + 1];
-      }
-      cache.set(sample.p, mat);
+  function actorCoordinates(sample: Portrait) {
+    if (
+      !currentProjection ||
+      sample.p !== currentProjection.p ||
+      sample.r !== currentProjection.r ||
+      sample.origin !== currentProjection.origin ||
+      sample.scale !== currentProjection.scale ||
+      sample.width !== currentProjection.width ||
+      sample.height !== currentProjection.height
+    ) {
+      fillActorUV(actorUV, sample);
+      currentProjection = sample;
     }
-    return cache.get(sample.p)!;
+    return actorUV;
+  }
+  function specimenCoordinates(sample: Portrait) {
+    const cached = specimenUV.get(sample.p);
+    if (cached) return cached;
+    const rim = specimenRim(sample.p, width(sample.p));
+    fillSurface(
+      surface,
+      sample.p,
+      sample.p,
+      (p) => [...uv(p, sample), 0],
+      null,
+      null,
+      null,
+      sample.nasalSurface,
+      rim,
+      true,
+    );
+    const mat = new Float32Array(topology.vertices * 2);
+    for (let j = 0; j < mat.length / 2; j++) {
+      mat[j * 2] = surface[j * 7];
+      mat[j * 2 + 1] = surface[j * 7 + 1];
+    }
+    specimenUV.set(sample.p, mat);
+    return mat;
   }
   const pos = (uv: number[]) => [uv[0] * 2 - 1, 1 - uv[1] * 2, 0];
+  const background = new Float32Array(
+    [
+      [0, 0],
+      [1, 0],
+      [0, 1],
+      [1, 1],
+    ].flatMap((u) => [...pos(u), ...u, ...u]),
+  );
   // A stationary perspective floor, independent of the rig's head pose.
   const floorLines = Uint16Array.from({ length: (49 + 18) * 2 }, (_, i) => i);
   const floorVertices = new Float32Array(floorLines.length * 7);
@@ -1854,13 +1950,27 @@ export function stage(
       tongue,
       demoLight,
     } = rig;
-    const native = nativeCoordinates(s);
     if (resting) {
       // Read the first optical sample before playback, off the attack frame.
       lipEdgeSpread(s);
       if (apertureProfile(s.p).every((gap) => gap < 0.005)) return;
-      fillSurface(surface, lips, s.p, (p) => pos(uv(p, s)), native, null);
-      actor.vertices(surface);
+      fillSurface(
+        surface,
+        lips,
+        s.p,
+        (p) => pos(uv(p, s)),
+        actorCoordinates(s),
+        null,
+        null,
+        null,
+        null,
+        false,
+        0,
+        0,
+        null,
+        LAYERS + 1,
+      );
+      actor.vertices(frontSurface);
       actor.draw(triangles, [1, 1, 1], s.image, s.image, 0, false, true);
       return;
     }
@@ -1871,7 +1981,7 @@ export function stage(
       lips,
       s.p,
       (p) => pos(uv(p, s)),
-      native,
+      actorCoordinates(s),
       tissue,
       expression,
       null,
@@ -1882,7 +1992,7 @@ export function stage(
       dental,
       LAYERS + 1,
     );
-    actor.vertices(surface);
+    actor.vertices(frontSurface);
     if (lipsAtRest) {
       actor.draw(skinSurface, [1, 1, 1], s.image, s.image, 0, false, true);
       return;
@@ -2003,14 +2113,7 @@ export function stage(
       }
       actor.clear([0.93, 0.93, 0.93], s);
 
-      actor.vertices(
-        [
-          [0, 0],
-          [1, 0],
-          [0, 1],
-          [1, 1],
-        ].flatMap((u) => [...pos(u), ...u, ...u]),
-      );
+      actor.vertices(background);
       actor.draw(quad, [1, 1, 1], s.image);
       if (inspectLips) {
         // An isolated sound owns both views even when the source is paused.
@@ -2052,8 +2155,7 @@ export function stage(
         }
         if (frame.tissue || frame.expression) dst = expressionContour(dst, frame, neutral, base.p);
       }
-      const native = nativeCoordinates(base),
-        identity = samples[0];
+      const identity = samples[0];
       const mouthWidth = width(base.p),
         centerTarget = mid(base.p);
       const aperture = clip((dst[35][1] - dst[25][1]) / mouthWidth, 0, 0.55);
@@ -2322,7 +2424,7 @@ export function stage(
           meshLips,
           base.p,
           projectLocal,
-          nativeCoordinates(identity, true),
+          specimenCoordinates(identity),
           rig.tissue,
           rig.expression,
           nose,
@@ -2447,7 +2549,7 @@ export function stage(
           meshLips,
           base.p,
           (p) => anatomical(p.map((v, k) => (v - mouthOrigin[k]) / mouthWidth)),
-          native,
+          null,
           rig.tissue,
           rig.expression,
           null,
