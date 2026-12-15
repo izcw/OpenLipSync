@@ -13,7 +13,10 @@ export interface Nose {
   depth: number[];
   profile?: NoseProfile;
 }
-export type TextureImage = (HTMLImageElement | HTMLVideoElement | HTMLCanvasElement) & { revision?: number };
+export type TextureImage = (HTMLImageElement | HTMLVideoElement | HTMLCanvasElement) & {
+  revision?: number;
+  mediaTime?: number;
+};
 export interface Portrait extends Frame {
   meshLipImage?: HTMLImageElement;
   nasalSurface?: Nose;

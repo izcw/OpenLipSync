@@ -1,5 +1,5 @@
 """General American example words and articulatory targets for the en-us voice."""
-from mandarin import NEUTRAL, REST_LIPS, gesture, lip_goal
+from .mandarin import NEUTRAL, REST_LIPS, gesture, lip_goal
 
 GROUPS = {
     '元音': dict(zip('i ɪ ɛ æ ɑ ɔ ʊ u ʌ ə ɝ ɚ'.split(),

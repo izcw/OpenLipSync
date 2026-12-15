@@ -5,9 +5,8 @@ import subprocess
 import sys
 
 import numpy as np
-from calibrate_lip_travel import STORE
-from lab_paths import FFMPEG
-from mandarin import Pronunciation, aperture_curve
+from ..paths import CALIBRATION as STORE, FFMPEG
+from ..phonetics.mandarin import Pronunciation, aperture_curve
 
 def calibrate(lang):
     voice={'zh-CN':'cmn','en-US':'en-us','yue-HK':'yue'}[lang]

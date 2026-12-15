@@ -1,14 +1,15 @@
 """Measure lip contours and separate camera pose from expression."""
-from lab_paths import ROOT
 import os
 import sys
 
 import cv2
 import numpy as np
-from speech_pose import articulations
+
+from .paths import EXPERIMENTS
+from .speech_pose import articulations
 
 
-MODELS = ROOT / 'experiments/musetalk15'
+MODELS = EXPERIMENTS / 'musetalk15'
 sys.path.insert(0, str(MODELS / 'landmark-libs'))
 os.environ.setdefault('MPLCONFIGDIR', str(MODELS / 'mpl'))
 import mediapipe as mp

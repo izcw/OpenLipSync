@@ -30,6 +30,8 @@ if (process.argv.includes('--workbench')) {
   console.log('工作台资源目录 · ' + root);
   const dependencies = check('工作台工具与模型', [
     python,
+    join(project, 'backend/__main__.py'),
+    join(project, 'backend/phonetics/phoneme_worker.py'),
     ffmpeg,
     join(dictionary, 'espeak-ng.dll'),
     join(dictionary, 'espeak-ng-data'),

@@ -3,6 +3,8 @@ import { stage, type StageInput } from './render.js';
 import { loadOralModel } from './anatomy.js';
 import { loadProfile, lastFrame, sampleSpeech, decodeTrack, contour, vector } from './profile.js';
 
+/** Selects how lip material and the oral cavity are synthesized. All
+ * methods resolve onto the decoded portrait's native pixel grid. */
 export type Quality = 'basic' | 'balanced' | 'detail';
 
 export type Tongue = [number, number, number, number];

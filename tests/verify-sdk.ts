@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { preview } from 'vite';
 import { verifyContextRestore } from './context-restore.ts';
+import { verifyPortraitMatching } from './portrait-matching.ts';
 import { checkProjection } from './projection.ts';
 import { tongueClearance } from './tongue-clearance.ts';
 (async () => {
@@ -87,6 +88,7 @@ import { tongueClearance } from './tongue-clearance.ts';
       closed: true,
     });
     console.log('Actor UV and jaw projection', await page.evaluate(checkProjection));
+    console.log('Native portrait matching', await page.evaluate(verifyPortraitMatching));
     console.log('WebGL restoration', await page.evaluate(verifyContextRestore));
     const scan = await page.evaluate(tongueClearance);
     console.log('Tongue/teeth clearance', scan);

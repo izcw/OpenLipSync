@@ -1277,22 +1277,23 @@ fs.mkdirSync(out, { recursive: true });
     await ready('已就绪');
     let voice = '未调用';
     if (process.argv.includes('--speech')) {
+      await page.locator('#audioTab').click();
       await page.locator('#text').fill('妈妈带我去博物馆。');
       await page.locator('#speak').click();
       await page.waitForFunction(
         () =>
           document.querySelector('#voiceStatus.error') ||
-          !document.querySelector<HTMLButtonElement>('#back')!.hidden,
+          document.querySelector('#voiceStatus')?.textContent?.includes('已就绪'),
         null,
         { timeout: 100000 },
       );
-      voice = await state();
+      voice = await page.locator('#voiceStatus').innerText();
       assert.ok(voice.includes('已就绪'), voice);
       if (voice.includes('已就绪')) {
         await page.waitForFunction(
           () => document.querySelector<HTMLAudioElement>('#audio')!.currentTime > 0.15,
         );
-        await page.locator('#back').click();
+        await page.locator('#videoTab').click();
         await ready('已就绪');
       }
     }

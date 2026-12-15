@@ -1,16 +1,16 @@
 """Recognize Mandarin reference audio locally and align articulation to its original clock."""
 import json
-from lab_paths import EXPERIMENTS
 import sys
 
 import numpy as np
 import torch
 import yaml
 
-from mandarin import NEUTRAL, Pronunciation
+from .paths import DRIVER_LIBS, EXPERIMENTS
+from .phonetics.mandarin import NEUTRAL, Pronunciation
 
 MODEL = EXPERIMENTS/'lite-avatar'
-sys.path[:0] = [str(MODEL), str(EXPERIMENTS/'driver-extra/driver-libs')]
+sys.path[:0] = [str(MODEL), str(DRIVER_LIBS)]
 import kaldi_native_fbank as knf
 from funasr_local.models.encoder.sanm_encoder import SANMEncoder
 from funasr_local.models.decoder.sanm_decoder import ParaformerSANMDecoder

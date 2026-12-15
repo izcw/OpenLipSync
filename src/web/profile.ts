@@ -104,7 +104,9 @@ export async function loadProfile(url: string | URL, builtinPhoto?: URL): Promis
       // profiles always resolve their files from the final response URL.
       image.src = builtinPhoto?.href ?? new URL(sample.file, response.url).href;
       await image.decode();
-      return { ...sample, image };
+      // Calibration uses normalized coordinates. The decoded asset can be
+      // a different resolution from the copy used for landmark detection.
+      return { ...sample, width: image.naturalWidth, height: image.naturalHeight, image };
     }),
   );
 }

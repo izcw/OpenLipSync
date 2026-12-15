@@ -42,3 +42,9 @@ export function uv(p: number[], s: PoseView) {
   const q = rotate(p, s.r);
   return [s.origin[0] + s.scale * q[0], s.origin[1] + ((s.scale * s.width) / s.height) * q[1]];
 }
+// Head rotation changes the number of source pixels across the mouth.
+// Width and height are the decoded asset's dimensions, not the preview.
+export function projectedMouthWidth(s: PoseView & { p: number[][] }) {
+  const [x, y] = rotate(diff(s.p[10], s.p[0]), s.r);
+  return Math.hypot(x, y) * s.scale * s.width;
+}

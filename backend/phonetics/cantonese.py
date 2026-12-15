@@ -1,5 +1,5 @@
 """Hong Kong Cantonese example syllables in Jyutping."""
-from mandarin import gesture, lip_goal, REST_LIPS
+from .mandarin import gesture, lip_goal, REST_LIPS
 
 GROUPS = {
     '声母例字': dict(zip('b p m f d t n l g k ng h gw kw w z c s j'.split(),

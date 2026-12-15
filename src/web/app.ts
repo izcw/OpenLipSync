@@ -1,8 +1,12 @@
+import { projectedMouthWidth } from './geometry.js';
+import { resetPortraitOptics } from './material.js';
 import { longClips } from './references.js';
 import { loadOralModel } from './anatomy.js';
 import { loadProfile, lastFrame, sampleSpeech } from './profile.js';
 import { portraitMaterial, stage, topology, enamelExposure } from './render.js';
 import { startStream } from './stream.js';
+import { bindTabs, selectTab } from './tabs.js';
+import { setupVoiceKey } from './voice-key.js';
 import { control as $, errorMessage } from './dom.js';
 import { stabilizeCapture, bridgeOcclusions } from './capture.js';
 import type { Track, Frame, Language, Quality } from './openlipsync.js';
@@ -26,11 +30,18 @@ let track: Track,
   referenceId: string,
   profile: MaterialSample[],
   media: HTMLMediaElement | Realtime['clock'] = ref,
-  speech = false,
+  sentenceTrack: Track | null = null,
+  synthesis: AbortController | null = null,
   dirty = true,
   previous = -1,
   busy = false;
 const quality = $('quality');
+const help = $('quality-help');
+let showPixels = false;
+help.addEventListener('toggle', () => {
+  showPixels = help.matches(':popover-open');
+  if (showPixels) dirty = true;
+});
 const savedQuality = localStorage.getItem('rigQuality');
 if (savedQuality && ['basic', 'balanced', 'detail'].includes(savedQuality)) quality.value = savedQuality;
 quality.onchange = () => {
@@ -63,7 +74,7 @@ function resetMetrics(start = false) {
   delete $('rates').dataset.renderFps;
   delete $('rates').dataset.inputFps;
 }
-const actionFrame = Object.assign(document.createElement('canvas'), { revision: 0 }),
+const actionFrame = Object.assign(document.createElement('canvas'), { revision: 0, mediaTime: 0 }),
   actionPixels = actionFrame.getContext('2d')!;
 let referencePTS: number | null = null;
 let referenceIdle = true;
@@ -90,19 +101,10 @@ if (ref.requestVideoFrameCallback) {
 }
 function cacheActorFrame(stamp: number) {
   if (action.readyState < 2) return;
-  const panel = $('result').parentElement!;
-  const scale = closeup
-    ? 1
-    : Math.min(
-        1,
-        Math.max(
-          1280 / Math.max(action.videoWidth, action.videoHeight),
-          devicePixelRatio *
-            Math.min(panel.clientWidth / action.videoWidth, panel.clientHeight / action.videoHeight),
-        ),
-      );
-  const w = Math.round(action.videoWidth * scale),
-    h = Math.round(action.videoHeight * scale);
+  // Keep frame and landmarks on the video's native pixel grid. The layout,
+  // device pixel ratio and close-up toggle affect only presentation.
+  const w = action.videoWidth,
+    h = action.videoHeight;
   if (actionFrame.width !== w || actionFrame.height !== h) {
     actionFrame.width = w;
     actionFrame.height = h;
@@ -110,6 +112,7 @@ function cacheActorFrame(stamp: number) {
   actionPixels.globalCompositeOperation = 'copy';
   actionPixels.drawImage(action, 0, 0, w, h);
   actionFrame.revision = (actionFrame.revision || 0) + 1;
+  actionFrame.mediaTime = stamp;
   actionPTS = stamp;
   dirty = true;
 }
@@ -144,17 +147,15 @@ const actorOperation = (status: string, fn: Operation) => operation(status, fn, 
 async function operation(status: string, fn: Operation, report = message) {
   if (busy) return;
   busy = true;
-  if (liveClock) voiceMessage('');
-  stopLive();
+  cancelVoice();
   stopDemo();
   media.pause();
   resetMetrics();
   report(status);
-  document
-    .querySelectorAll<HTMLButtonElement | HTMLInputElement>(
-      'aside button,aside select,.library button,.library input,.library select,#play,#step,#prevStep',
-    )
-    .forEach((el) => (el.disabled = true));
+  const controls = document.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>(
+    '.driver-tabs button,.voice-actions button,#voiceLanguage,.library button,.library input,.library select,#play,#step,#prevStep',
+  );
+  controls.forEach((el) => (el.disabled = true));
   try {
     await fn();
   } catch (e) {
@@ -162,11 +163,7 @@ async function operation(status: string, fn: Operation, report = message) {
     report(errorMessage(e), true);
   } finally {
     busy = false;
-    document
-      .querySelectorAll<HTMLButtonElement | HTMLInputElement>(
-        'aside button,aside select,.library button,.library input,.library select,#play,#step,#prevStep',
-      )
-      .forEach((el) => (el.disabled = false));
+    controls.forEach((el) => (el.disabled = false));
     updateUpload();
   }
 }
@@ -422,6 +419,7 @@ async function character(id: string, details?: Person, add = false) {
   action.pause();
   action.playbackRate = 1;
   actionPTS = null;
+  resetPortraitOptics(actionFrame);
   actionTrack = motion;
   if (motion) {
     action.src = '/data/' + videoId + '/' + (motion.actorFile || 'clip.mp4');
@@ -447,7 +445,6 @@ async function character(id: string, details?: Person, add = false) {
 }
 async function setReference(id: string, label: string) {
   stopDemo();
-  stopLive();
   const data: Track = await json('/data/' + id + '/track.json');
   audio.pause();
   ref.pause();
@@ -460,7 +457,6 @@ async function setReference(id: string, label: string) {
   bridgeOcclusions(data);
   reference = track = data;
   referenceId = id;
-  speech = false;
   media = ref;
   referenceIdle = true;
   referencePTS = null;
@@ -469,7 +465,6 @@ async function setReference(id: string, label: string) {
   dirty = true;
   previous = -1;
   $('sourceLabel').textContent = label;
-  $('back').hidden = true;
   localStorage.setItem('rigReference', JSON.stringify([id, label]));
   if (!officialIds.has(id) && !actions.has(id)) {
     actions.set(id, { name: label });
@@ -565,55 +560,119 @@ function voiceMessage(text: string, failed = false) {
   $('voiceStatus').textContent = text;
   $('voiceStatus').classList.toggle('error', failed);
 }
+// Keep the reference decoder and the last sentence paused in place when
+// switching tabs. A live stream is single-use and must release its clock.
+const driverTabs = [$('videoTab'), $('audioTab')];
+function usePlayer(player: HTMLMediaElement) {
+  media = player;
+  track = player === ref ? reference : (sentenceTrack ?? reference);
+  previous = -1;
+  dirty = true;
+}
 function stopLive() {
   if (!liveClock) return;
   liveClock.pause();
   liveClock = null;
-  media = ref;
-  speech = false;
-  track = reference;
-  referenceIdle = true;
-  previous = -1;
-  dirty = true;
+  usePlayer(audio);
   $('live').textContent = '实时试读';
   $('live').setAttribute('aria-pressed', 'false');
-  $('back').hidden = true;
 }
+function cancelVoice() {
+  if (liveClock || synthesis) voiceMessage('');
+  stopLive();
+  if (synthesis) {
+    synthesis.abort();
+    synthesis = null;
+    $('speak').disabled = false;
+    $('voicePanel').removeAttribute('aria-busy');
+  }
+}
+function clearSentence() {
+  if (!sentenceTrack) return;
+  sentenceTrack = null;
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  if (media === audio) usePlayer(audio);
+}
+bindTabs(driverTabs, (tab) => {
+  const video = tab === $('videoTab');
+  if (busy || video === (media === ref)) return;
+  cancelVoice();
+  stopDemo();
+  media.pause();
+  action.pause();
+  resetMetrics();
+  usePlayer(video ? ref : audio);
+  selectTab(driverTabs, tab);
+  $('videoPanel').hidden = !video;
+  $('traceOption').hidden = !video;
+  $('voicePanel').hidden = video;
+  $('modelHint').textContent = video ? '逐帧采样参考视频的口型' : '根据语音预测口型与舌位';
+});
 function speechReference() {
   return longClips[{ 'zh-CN': 'zhStudio', 'yue-HK': 'hkStudio', 'en-US': 'enStudio' }[language]][0];
 }
-$('speak').onclick = () =>
-  operation(
-    '正在合成语音并预测唇形…',
-    async () => {
-      const text = $('text').value.trim();
-      if (!text) throw Error('请输入试读内容。');
-      resetMetrics(true);
-      const { id } = await json<{ id: string }>('/api/speech', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, reference: speechReference(), language }),
-      });
-      const newTrack = await json<Track>('/data/' + id + '/track.json');
-      ref.pause();
-      audio.src = '/data/' + id + '/speech.mp3';
-      media = audio;
-      track = newTrack;
-      speech = true;
+function updateTextCount() {
+  const input = $('text');
+  $('textCount').textContent = input.value.length + ' / ' + input.maxLength;
+}
+$('text').oninput = () => {
+  updateTextCount();
+  cancelVoice();
+  clearSentence();
+  voiceMessage('');
+  resetMetrics();
+};
+updateTextCount();
+const voiceAuthorization = setupVoiceKey();
+$('speak').onclick = async () => {
+  if (busy || synthesis || media === ref) return;
+  const text = $('text').value.trim();
+  if (!text) return voiceMessage('请输入试读内容。', true);
+  stopDemo();
+  stopLive();
+  clearSentence();
+  action.pause();
+  resetMetrics(true);
+  const request = new AbortController();
+  synthesis = request;
+  dirty = true;
+  const { signal } = request;
+  $('speak').disabled = true;
+  $('voicePanel').setAttribute('aria-busy', 'true');
+  voiceMessage('正在合成语音并预测唇形…');
+  try {
+    const { id } = await json<{ id: string }>('/api/speech', {
+      method: 'POST',
+      signal,
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json', ...(await voiceAuthorization()) },
+      body: JSON.stringify({ text, reference: speechReference(), language }),
+    });
+    const generated = await json<Track>('/data/' + id + '/track.json', { signal });
+    signal.throwIfAborted();
+    sentenceTrack = generated;
+    audio.src = '/data/' + id + '/speech.mp3';
+    usePlayer(audio);
+    voiceMessage('语音已就绪');
+    await audio.play();
+  } catch (e) {
+    if (!signal.aborted) {
+      resetMetrics();
+      voiceMessage(errorMessage(e), true);
+    }
+  } finally {
+    if (synthesis === request) {
+      synthesis = null;
       dirty = true;
-      $('sourceLabel').textContent = '参考视频已暂停 · 当前由合成音频驱动';
-      $('back').hidden = false;
-      voiceMessage('语音已就绪');
-      await audio.play();
-    },
-    voiceMessage,
-  );
-$('back').onclick = () =>
-  operation('恢复视频轨迹…', async () =>
-    setReference(referenceId, JSON.parse(localStorage.getItem('rigReference') || 'null')[1]),
-  );
+      $('speak').disabled = false;
+      $('voicePanel').removeAttribute('aria-busy');
+    }
+  }
+};
 $('live').onclick = async () => {
-  if (busy) return;
+  if (busy || media === ref) return;
   if (liveClock) {
     stopLive();
     resetMetrics();
@@ -626,7 +685,8 @@ $('live').onclick = async () => {
     return;
   }
   stopDemo();
-  media.pause();
+  cancelVoice();
+  clearSentence();
   action.pause();
   resetMetrics(true);
   delete $('live').dataset.measurement;
@@ -650,14 +710,13 @@ $('live').onclick = async () => {
         dirty = true;
       },
       language,
+      voiceAuthorization,
     );
     liveClock = media = active.clock;
-    speech = true;
     track = { neutral: reference.neutral, frames: [], times: [], coverage: 1 };
     previous = -1;
     $('live').textContent = '停止试读';
     $('live').setAttribute('aria-pressed', 'true');
-    $('back').hidden = true;
     const result = await active.read();
     if (media === active.clock) {
       $('live').dataset.measurement = JSON.stringify(result);
@@ -772,17 +831,20 @@ async function switchLanguage(tab: HTMLButtonElement) {
   if (!isLanguage(tab.dataset.lang)) return;
   stopDemo();
   if (language !== tab.dataset.lang) {
-    stopLive();
+    cancelVoice();
+    clearSentence();
+    if (media === audio) resetMetrics();
     voiceMessage('');
     if ($('text').value === prompts[language]) $('text').value = prompts[tab.dataset.lang];
+    updateTextCount();
   }
   language = tab.dataset.lang;
   $('voiceLanguage').value = language;
   $('text').lang = language;
   group = '';
-  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-lang]')) {
-    b.setAttribute('aria-selected', String(b === tab));
-    b.tabIndex = b === tab ? 0 : -1;
+  selectTab(languageTabs, tab);
+  for (const book of document.querySelectorAll<HTMLAnchorElement>('[data-book]')) {
+    book.hidden = book.dataset.book !== language;
   }
   $('phonePanel').setAttribute('aria-labelledby', tab.id);
   renderCards();
@@ -801,32 +863,14 @@ async function switchLanguage(tab: HTMLButtonElement) {
     if (lang === language) message(errorMessage(e), true);
   }
 }
-for (const b of document.querySelectorAll<HTMLButtonElement>('[data-lang]')) {
-  b.onclick = () => switchLanguage(b);
-  b.onkeydown = (e) => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
-    e.preventDefault();
-    const tabs = [...document.querySelectorAll<HTMLButtonElement>('[data-lang]')],
-      index = tabs.indexOf(b);
-    const other =
-      e.key === 'Home'
-        ? tabs[0]
-        : e.key === 'End'
-          ? tabs.at(-1)!
-          : tabs[(index + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
-    other.focus();
-    other.click();
-  };
-}
+const languageTabs = [...document.querySelectorAll<HTMLButtonElement>('[data-lang]')];
+bindTabs(languageTabs, switchLanguage);
 function activeExample() {
   return examples.get(language + '/' + selected);
 }
 async function playExample(key: string) {
   if (busy) return;
-  if (liveClock) {
-    stopLive();
-    voiceMessage('');
-  }
+  cancelVoice();
   stopDemo();
   media.pause();
   selected = key;
@@ -940,7 +984,6 @@ const zoomPanels = [ref.parentElement!, $('result').parentElement!];
 let closeup = false;
 $('closeup').onclick = () => {
   closeup = !closeup;
-  if (actionPTS !== null && !action.seeking) cacheActorFrame(actionPTS);
   $('closeup').setAttribute('aria-pressed', String(closeup));
   for (const panel of zoomPanels) panel.classList.toggle('closeup', closeup);
   dirty = true;
@@ -986,7 +1029,7 @@ function trace(f: Frame | null) {
   if (c.height !== ch) c.height = ch;
   const ctx = c.getContext('2d')!;
   ctx.clearRect(0, 0, cw, ch);
-  if (!$('trace').checked || !f || f.occluded || !ref.videoWidth || speech) return;
+  if (!$('trace').checked || !f || f.occluded || !ref.videoWidth) return;
   const s = Math.min(c.width / ref.videoWidth, c.height / ref.videoHeight);
   const w = s * ref.videoWidth,
     h = s * ref.videoHeight;
@@ -1031,13 +1074,15 @@ document.addEventListener('keydown', (e) => {
   if (!e.repeat) $('play').click();
 });
 $('play').onclick = () => {
-  if (!track || !(media instanceof HTMLMediaElement)) return;
+  if (!track || !(media instanceof HTMLMediaElement) || (media === audio && !sentenceTrack)) return;
   if (media.paused) {
     stopDemo();
     resetMetrics(true);
-    media.play().catch((e) => {
+    const player = media;
+    player.play().catch((e) => {
+      if (media !== player || e.name === 'AbortError') return;
       resetMetrics();
-      message(errorMessage(e), true);
+      (media === audio ? voiceMessage : message)(errorMessage(e), true);
     });
   } else media.pause();
 };
@@ -1079,6 +1124,9 @@ function setLabel(id: string, value: string) {
   const label = $(id);
   if (label.textContent !== value) label.textContent = value;
 }
+function yaw(rotation: readonly number[] | null | undefined) {
+  return rotation ? ((Math.atan2(rotation[2], rotation[8]) * 180) / Math.PI).toFixed(1) + '°' : '跟踪丢失';
+}
 function update(now = 0) {
   requestAnimationFrame(update);
   if (liveClock?.ended) {
@@ -1089,19 +1137,21 @@ function update(now = 0) {
     stopLive();
   }
   const live = liveClock !== null && media === liveClock;
-  setDisabled('time', busy || live);
-  setDisabled('play', busy || live);
+  const waiting = media === audio && !sentenceTrack;
+  const locked = busy || live || waiting || !track?.frames.length || !profile;
+  setDisabled('time', locked);
+  setDisabled('play', locked);
   if (!track?.frames.length || !profile) {
-    setDisabled('prevStep', busy || live);
-    setDisabled('step', busy || live);
+    setDisabled('prevStep', locked);
+    setDisabled('step', locked);
     return;
   }
   const t = media.currentTime || 0,
-    videoFrame = !speech && media === ref;
+    videoFrame = media === ref;
   const presentedTime = videoFrame ? (referencePTS ?? t) : t;
   const i = lastFrame(track.times, presentedTime * 1000 + 0.5);
-  setDisabled('prevStep', busy || live || i === 0);
-  setDisabled('step', busy || live || i === track.times.length - 1);
+  setDisabled('prevStep', locked || i === 0);
+  setDisabled('step', locked || i === track.times.length - 1);
   if (actionTrack && Number.isFinite(action.duration) && action.duration > 0) {
     if (action.readyState >= 2 && !action.seeking) {
       const when = presentedTime % action.duration;
@@ -1159,10 +1209,11 @@ function update(now = 0) {
         };
     }
 
-    const f = videoFrame ? track.frames[i] : sampleSpeech(track, i, t * 1000);
+    const f = videoFrame ? track.frames[i] : waiting ? null : sampleSpeech(track, i, t * 1000);
     const demo = inspectedGesture(now);
     const silent =
-      speech && f?.p.every((point, j) => point.every((v, k) => Math.abs(v - track.neutral[j][k]) < 1e-6));
+      !videoFrame &&
+      f?.p.every((point, j) => point.every((v, k) => Math.abs(v - track.neutral[j][k]) < 1e-6));
     const referencePose = videoFrame
       ? f
       : reference?.frames[lastFrame(reference.times, (referencePTS ?? ref.currentTime) * 1000 + 0.5)];
@@ -1173,7 +1224,7 @@ function update(now = 0) {
           ? referencePose?.r
           : null;
     const visibleOpening = scene.draw({
-      frame: f,
+      frame: waiting ? { p: track.neutral } : f,
       neutral: track.neutral,
       samples: profile,
       follow: viewRotation ?? null,
@@ -1192,12 +1243,23 @@ function update(now = 0) {
       exposure: videoFrame && f && !f.occluded && !resting && !ref.seeking ? enamelExposure(ref, f) : null,
       quality: quality.value as Quality,
     });
+    if (showPixels) {
+      const portrait = target || profile[0];
+      const label =
+        portrait.width +
+        ' × ' +
+        portrait.height +
+        ' px · 嘴宽约 ' +
+        Math.round(projectedMouthWidth(portrait)) +
+        ' px';
+      if ($('portraitPixels').textContent !== label) $('portraitPixels').textContent = label;
+    }
     if (closeup) {
-      focusMouth(zoomPanels[0], referencePose, ref.videoWidth, ref.videoHeight);
+      if (videoFrame) focusMouth(zoomPanels[0], referencePose, ref.videoWidth, ref.videoHeight);
       const actorPose = target || profile[0];
       focusMouth(zoomPanels[1], actorPose, actorPose.width, actorPose.height);
     }
-    if ($('trace').checked || dirty) trace(f);
+    if (videoFrame && ($('trace').checked || dirty)) trace(f);
     if (!media.paused && openingStart !== null && visibleOpening) {
       const elapsed = performance.now() - openingStart;
       $('firstOpen').dataset.ms = String(Math.round(elapsed));
@@ -1231,32 +1293,31 @@ function update(now = 0) {
     dirty = false;
     if (media.paused || now - lastStats > 250) {
       lastStats = now;
-      const actorRotation = viewRotation;
-      const stats = [
-        ['有效跟踪', ((track.coverage ?? 0) * 100).toFixed(1) + '%'],
-        ['当前帧', i + 1 + ' / ' + track.frames.length],
-        ['唇面 / 口腔顶点', topology.vertices + ' / ' + topology.oralVertices],
-        [
-          '网格跟随偏航',
-          followMode.value === 'none'
-            ? '不跟随'
-            : actorRotation
-              ? ((Math.atan2(actorRotation[2], actorRotation[8]) * 180) / Math.PI).toFixed(1) + '°'
-              : '跟踪丢失',
-        ],
-      ];
-      $('stats').replaceChildren(
-        ...stats.flatMap(([k, v]) => {
-          const dt = document.createElement('dt'),
-            dd = document.createElement('dd');
-          dt.textContent = k;
-          dd.textContent = v;
-          return [dt, dd];
-        }),
+      setLabel('sourceMetric', videoFrame ? '有效跟踪' : '音频驱动');
+      setLabel(
+        'coverage',
+        videoFrame
+          ? ((track.coverage ?? 0) * 100).toFixed(1) + '%'
+          : live
+            ? '实时试读'
+            : synthesis
+              ? '合成中'
+              : waiting
+                ? '待试读'
+                : '整句合成',
       );
+      setLabel('currentFrame', waiting ? '—' : i + 1 + ' / ' + track.frames.length);
+      setLabel('lipVertices', String(topology.vertices));
+      setLabel('oralVertices', String(topology.oralVertices));
+      setLabel('meshYaw', followMode.value === 'none' ? '不跟随' : yaw(viewRotation));
+      setLabel('portraitYaw', yaw((target || profile[0]).r));
     }
   }
-  const duration = Number.isFinite(media.duration) ? media.duration : track.times.at(-1)! / 1000;
+  const duration = waiting
+    ? 0
+    : Number.isFinite(media.duration)
+      ? media.duration
+      : track.times.at(-1)! / 1000;
   if (t !== lastClockTime || duration !== lastClockDuration) {
     lastClockTime = t;
     lastClockDuration = duration;

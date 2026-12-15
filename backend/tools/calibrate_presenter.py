@@ -4,7 +4,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import numpy as np
-from tracking import ROOT, predict, train_recordings
+from ..paths import STORE
+from ..tracking import predict, train_recordings
 
 
 def train_and_evaluate(store):
@@ -33,4 +34,4 @@ def train_and_evaluate(store):
 
 
 if __name__=='__main__':
-    print(json.dumps(train_and_evaluate(ROOT/'output/口型网格实验'),indent=2))
+    print(json.dumps(train_and_evaluate(STORE),indent=2))

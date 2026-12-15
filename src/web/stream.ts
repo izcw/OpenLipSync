@@ -67,6 +67,7 @@ export function startStream(
   onNeutral: (value: Point[]) => void,
   onBlock: (start: number, frames: Frame[], stepMs: number) => void,
   language: Language = 'zh-CN',
+  authorization?: () => Promise<Record<string, string>>,
 ) {
   const started = performance.now();
   const context = new AudioContext({ latencyHint: 'interactive' }),
@@ -122,12 +123,15 @@ export function startStream(
     try {
       // Resume and issue the request in the same activation as the button.
       const [res] = await Promise.all([
-        fetch('/api/speech-stream', {
-          method: 'POST',
-          signal: abort.signal,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, reference, language }),
-        }),
+        Promise.resolve(authorization?.()).then((headers) =>
+          fetch('/api/speech-stream', {
+            method: 'POST',
+            signal: abort.signal,
+            redirect: 'error',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({ text, reference, language }),
+          }),
+        ),
         context.resume(),
       ]);
       if (!res.ok) throw Error((await res.json()).detail || '语音请求失败。');

@@ -1,13 +1,10 @@
 """Test timing and phonemic contrasts without a speech provider or eSpeak."""
-import sys
 import unittest
-from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-import american
-from mandarin import demo_landmarks, phone_intervals, targets_for
+from backend.phonetics import american
+from backend.phonetics.mandarin import demo_landmarks, phone_intervals, targets_for
 
 
 class PronunciationTest(unittest.TestCase):

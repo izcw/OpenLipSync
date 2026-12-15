@@ -25,6 +25,7 @@ $python = if ($env:OPENLIPSYNC_PYTHON) {
 if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
     throw '工作台缺少 Python 解释器。请设置 OPENLIPSYNC_PYTHON，或用 npm run preview 运行独立示例。'
 }
+$python = (Resolve-Path -LiteralPath $python).Path
 $labKey = Join-Path $workspace 'output/口型网格实验/minimax-key.dpapi'
 $legacyKey = Join-Path $workspace 'experiments/口型驱动对比/config/ayang-live-key.dpapi'
 $protectedKey = if (Test-Path -LiteralPath $labKey) { $labKey } else { $legacyKey }
@@ -36,10 +37,12 @@ if (!$env:MINIMAX_API_KEY -and (Test-Path -LiteralPath $protectedKey)) {
         $loadedHere = $true
     } catch { Write-Warning 'MiniMax 凭据不可用。视频驱动仍可使用。' }
 }
+Push-Location -LiteralPath $PSScriptRoot
 try {
-    & $python -X utf8 -u "$PSScriptRoot/server.py"
+    & $python -X utf8 -u -m backend
     $code = $LASTEXITCODE
 } finally {
+    Pop-Location
     if ($loadedHere) { $env:MINIMAX_API_KEY = $null }
 }
 exit $code

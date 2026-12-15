@@ -1,11 +1,12 @@
 """Use the existing speech encoder as a pronunciation prior, without its renderer."""
 from functools import lru_cache
-from lab_paths import ROOT
 import sys
 from threading import Lock
 
 import numpy as np
 from scipy.signal import resample_poly
+
+from .paths import DRIVER_LIBS, EXPERIMENTS
 
 _forward_lock = Lock()
 
@@ -13,12 +14,12 @@ _forward_lock = Lock()
 @lru_cache(maxsize=1)
 def encoder():
     import torch
-    sys.path.insert(0,str(ROOT/'experiments/DH_live'))
-    sys.path.insert(0,str(ROOT/'experiments/driver-extra/driver-libs'))
+    sys.path.insert(0,str(EXPERIMENTS/'DH_live'))
+    sys.path.insert(0,str(DRIVER_LIBS))
     from talkingface.models.audio2bs_lstm import Audio2Feature
     import kaldi_native_fbank as knf
     model=Audio2Feature()
-    model.load_state_dict(torch.load(ROOT/'experiments/DH_live/checkpoint/lstm/lstm_model_epoch_325.pkl',
+    model.load_state_dict(torch.load(EXPERIMENTS/'DH_live/checkpoint/lstm/lstm_model_epoch_325.pkl',
                                      weights_only=True,map_location='cpu'))
     torch.set_num_threads(2)
     return torch,knf,model.eval()

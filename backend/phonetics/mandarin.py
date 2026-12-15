@@ -1,10 +1,12 @@
 """Estimate tongue gestures from pronunciation and the actual speech stream."""
 import json
-from lab_paths import HERE, ESPEAK
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
+
+from ..paths import ESPEAK
 
 
 NEUTRAL = (.08, .12, .13, .10)
@@ -88,7 +90,7 @@ def phonemes(text, language):
     # Only the worker loads the DLL. Its global callback is unsafe to share
     # between requests. Keep the signal processing in this warm process.
     result = subprocess.run(
-        [sys.executable, "-I", "-S", str(HERE / "phoneme_worker.py"), language],
+        [sys.executable, "-I", "-S", str(Path(__file__).with_name("phoneme_worker.py")), language],
         cwd=ESPEAK, input=text.encode(),
         capture_output=True, timeout=15, check=True)
     header, _, pcm = result.stdout.partition(b"\n")
@@ -130,9 +132,9 @@ def targets_for(language, events):
             phone = 'yu' if language == 'yue' else 'y'
         if language in ('en-us', 'yue'):
             if language == 'yue':
-                from cantonese import segments
+                from .cantonese import segments
             else:
-                from american import segments
+                from .american import segments
             parts = segments(phone)
             for i, (oral, lip) in enumerate(parts):
                 fraction = i / len(parts)

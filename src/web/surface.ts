@@ -79,18 +79,23 @@ function lipStrip(ring: number, back: boolean) {
   // Reserve the inner third of the source lip for the curved return.
   return back ? 0.32 * (1 - innerLipFade(ring)) : 0.32 + 0.68 * smoothStep(ring);
 }
-export function lipMaterialUV() {
+// The specimen needs all rings. A photograph can use a denser UV atlas
+// on the front lip without changing the geometry or the oral rig.
+export function lipMaterialUV(density = 1) {
+  const columns = N * density;
+  const rows = density === 1 ? totalRings : LIP * density + 1;
   const seam = [629, 632, 634, 635, 636, 638, 636, 635, 634, 634, 631];
   const upper = [629, 628, 624, 618, 615, 618, 615, 618, 624, 630, 631];
   const lower = [629, 644, 654, 662, 666, 668, 665, 661, 654, 644, 631];
-  const uv = new Float32Array(topology.vertices * 3);
-  for (let i = 0; i < N; i++) {
-    const u = (1 - Math.cos((2 * Math.PI * i) / N)) / 2,
-      top = i <= N / 2;
+  const uv = new Float32Array(columns * rows * 3);
+  for (let i = 0; i < columns; i++) {
+    const u = (1 - Math.cos((2 * Math.PI * i) / columns)) / 2,
+      top = i <= columns / 2;
     const key = Math.min(9, Math.floor(u * 10)),
       f = u * 10 - key;
     const at = (row: number[]) => row[key] * (1 - f) + row[key + 1] * f;
-    for (let j = 0; j < totalRings; j++) {
+    for (let row = 0; row < rows; row++) {
+      const j = row / density;
       const skin = j > LIP && j <= LAYERS;
       if (skin && j > LIP + 5) continue;
       const ring = skin ? 1 : j <= LIP ? j / LIP : 1 - (j - LAYERS) / (BACK + 1);
@@ -100,7 +105,7 @@ export function lipMaterialUV() {
       const t = inside ? 0.42 * innerLipFade(ring) : ring * (0.56 + 0.44 * ring);
       const edge = at(top ? upper : lower),
         y = at(seam);
-      const offset = (j * N + i) * 3;
+      const offset = (row * columns + i) * 3;
       uv[offset] = (395.5 + 159 * u) / 910;
       uv[offset + 1] = (y + 0.5 + (edge - y) * t) / 898;
       // Carry the same color across the mesh boundary, then fade into skin.

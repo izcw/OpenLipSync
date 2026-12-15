@@ -8,8 +8,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from compare_frames import OUT
-from tracking import detector, measure
+from ..paths import EVIDENCE as OUT
+from ..tracking import detector, measure
 
 
 def face(pose, width, height):

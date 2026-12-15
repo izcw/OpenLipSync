@@ -2,16 +2,16 @@
 import type { TextureImage, Portrait } from './types.js';
 import { oralRenderer } from './anatomy.js';
 import { lipMaterialUV } from './surface.js';
-import { N } from './geometry.js';
+import { portraitResolve } from './portrait-resolve.js';
 
-type Texture = TextureImage | WebGLTexture;
 export type Renderer = ReturnType<typeof webgl>;
 export const quad = [0, 1, 2, 2, 1, 3];
 export function webgl(canvas: HTMLCanvasElement, frontFill = false) {
   const context = canvas.getContext('webgl', {
     alpha: !frontFill,
     premultipliedAlpha: false,
-    antialias: true,
+    // The portrait uses local supersampling. Avoid a multisampled full video.
+    antialias: frontFill,
     stencil: true,
     depth: true,
     preserveDrawingBuffer: true,
@@ -39,21 +39,16 @@ export function webgl(canvas: HTMLCanvasElement, frontFill = false) {
     ],
     [
       gl.FRAGMENT_SHADER,
-      `precision mediump float;
+      `#ifdef GL_FRAGMENT_PRECISION_HIGH
+    precision highp float;
+    #else
+    precision mediump float;
+    #endif
     varying vec2 a,b; varying float depth,feather,lipWeight; uniform vec3 color;
     varying float tone;uniform float sculpt;uniform mediump float pointSize;uniform float textured,blend,fineLip;uniform sampler2D texA,texB;
-    uniform mediump float perimeter;uniform vec2 opticalStep;
+    uniform mediump float perimeter;
     varying float liningMix;
     void main(){
-    if(opticalStep.x>0.){
-      vec4 sum=vec4(0.);
-      for(int y=-2;y<=2;y++)for(int x=-2;x<=2;x++){
-        float weight=(x==0?6.:x==-1||x==1?4.:1.)*(y==0?6.:y==-1||y==1?4.:1.)/256.;
-        vec4 pixel=texture2D(texA,a+vec2(float(x),float(y))*opticalStep);
-        sum+=weight*pixel.a*vec4(pixel.rgb*pixel.rgb,1.);
-      }
-      gl_FragColor=vec4(sqrt(sum.rgb/max(.001,sum.a)),1.-smoothstep(.65,1.,length(2.*a-1.)));return;
-    }
     vec4 texel=textured>.5?texture2D(texA,a):vec4(1.);
     vec3 c=textured>.5?texel.rgb:color*(.95-.36*depth);
     if(blend>0.)c=mix(c,texture2D(texB,b).rgb,blend);
@@ -79,10 +74,19 @@ export function webgl(canvas: HTMLCanvasElement, frontFill = false) {
       }else c=mix(c,pigment,lipWeight*.86);
     }
     if(pointSize>1.&&distance(gl_PointCoord,vec2(.5))>.5)discard;
-    c*=mix(1.,tone,sculpt*(1.-.78*lipWeight*(1.-perimeter)));
+    c*=mix(1.,tone,sculpt*(1.-.78*lipWeight*(1.-min(perimeter,1.))));
     if(textured>.5 && sculpt>.5 && liningMix>0.)
       c=mix(c,vec3(.33,.137,.145)*(.95-.36*depth)*.81,liningMix);
-    gl_FragColor=vec4(c,feather*texel.a);}`,
+    float coverage=feather*texel.a;
+    // Premultiply before the first bilinear read. With closed lips the
+    // skin mesh has an empty centre, so edge samples straddle clear texels.
+    if(perimeter>1.5){
+      c*=coverage;
+      // Store coverage in codes 0..128. Only opaque material can carry
+      // the detail tag above 128. The stencilled cavity uses 255.
+      coverage=coverage*(128./255.)+.065*lipWeight*step(.999,coverage);
+    }
+    gl_FragColor=vec4(c,coverage);}`,
     ],
   ] as const) {
     const sh = gl.createShader(type);
@@ -140,11 +144,8 @@ export function webgl(canvas: HTMLCanvasElement, frontFill = false) {
       TextureImage,
       { tex: WebGLTexture; width: number; height: number; revision?: number }
     >();
-  let opticalTexture: WebGLTexture | undefined,
-    opticalWidth = 0,
-    opticalHeight = 0;
-  const opticalRect = new Float32Array(4 * 7);
-  const opticalStep = un('opticalStep');
+  const resolve = frontFill ? null : portraitResolve(gl);
+  let inLayer = false;
   const blank = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, blank);
   gl.texImage2D(
@@ -159,12 +160,8 @@ export function webgl(canvas: HTMLCanvasElement, frontFill = false) {
     new Uint8Array([255, 255, 255, 255]),
   );
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  function texture(image: Texture | null, unit: number) {
+  function texture(image: TextureImage | null, unit: number) {
     gl.activeTexture(gl.TEXTURE0 + unit);
-    if (image instanceof WebGLTexture) {
-      gl.bindTexture(gl.TEXTURE_2D, image);
-      return;
-    }
     if (!image) {
       gl.bindTexture(gl.TEXTURE_2D, blank);
       return;
@@ -261,65 +258,20 @@ export function webgl(canvas: HTMLCanvasElement, frontFill = false) {
         gl.DYNAMIC_DRAW,
       );
     },
-    matchAperture(surface: Float32Array, sigma: number) {
-      let left = Infinity,
-        bottom = Infinity,
-        right = -Infinity,
-        top = -Infinity;
-      for (let i = 0; i < N; i += 4) {
-        const k = i * 7,
-          px = (surface[k] + 1) * canvas.width * 0.5,
-          py = (surface[k + 1] + 1) * canvas.height * 0.5;
-        left = Math.min(left, px);
-        right = Math.max(right, px);
-        bottom = Math.min(bottom, py);
-        top = Math.max(top, py);
-      }
-      const pad = 3 * Math.ceil(sigma);
-      const x = Math.max(0, Math.floor(left) - pad),
-        y = Math.max(0, Math.floor(bottom) - pad);
-      const w = Math.min(canvas.width, Math.ceil(right) + pad) - x,
-        h = Math.min(canvas.height, Math.ceil(top) + pad) - y;
-      if (w < 2 || h < 2) return;
-      gl.activeTexture(gl.TEXTURE0);
-      if (!opticalTexture) {
-        opticalTexture = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, opticalTexture);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      } else gl.bindTexture(gl.TEXTURE_2D, opticalTexture);
-      // Keep the framebuffer format. A repeated crop size can reuse its storage.
-      if (w === opticalWidth && h === opticalHeight) {
-        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, x, y, w, h);
-      } else {
-        gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA, x, y, w, h, 0);
-        opticalWidth = w;
-        opticalHeight = h;
-      }
-      for (let i = 0; i < 4; i++) {
-        const k = i * 7,
-          u = i & 1,
-          v = i >> 1;
-        opticalRect[k] = (2 * (x + w * u)) / canvas.width - 1;
-        opticalRect[k + 1] = (2 * (y + h * v)) / canvas.height - 1;
-        opticalRect[k + 3] = u;
-        opticalRect[k + 4] = v;
-      }
-      this.vertices(opticalRect);
-      gl.uniform2f(opticalStep, sigma / w, sigma / h);
-      gl.enable(gl.BLEND);
-      // Convolve radiance only. Preserve the portrait's original coverage.
-      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
-      this.draw(quad, [1, 1, 1], opticalTexture);
-      gl.disable(gl.BLEND);
-      gl.uniform2f(opticalStep, 0, 0);
+    beginPortrait(surface: Float32Array, span: number) {
+      inLayer = resolve?.begin(surface, span) ?? false;
+      // Direct rendering on constrained GPUs must keep the original WebM alpha too.
+      if (!inLayer) gl.colorMask(true, true, true, false);
+    },
+    finishPortrait(sigma: number, source: TextureImage) {
+      if (inLayer) resolve!.finish(sigma, textures.get(source)!.tex);
+      else gl.colorMask(true, true, true, true);
+      inLayer = false;
     },
     draw(
       ids: number[] | Uint16Array,
       color: number[],
-      imA: Texture | null = null,
+      imA: TextureImage | null = null,
       imB = imA,
       blend = 0,
       wire = false,
@@ -355,8 +307,8 @@ export function webgl(canvas: HTMLCanvasElement, frontFill = false) {
         gl.vertexAttrib3f(lipAttribute, 0, 0, 0);
       }
       gl.uniform1f(uniforms.lineOpacity, wire ? 0.7 : 1);
-      gl.uniform1f(uniforms.perimeter, feather ? 1 : 0);
-      if (feather || wire) {
+      gl.uniform1f(uniforms.perimeter, feather ? (inLayer ? 2 : 1) : 0);
+      if ((feather && !inLayer) || wire) {
         gl.enable(gl.BLEND);
         gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       }
@@ -372,7 +324,7 @@ export function webgl(canvas: HTMLCanvasElement, frontFill = false) {
         gl.UNSIGNED_SHORT,
         0,
       );
-      if (feather || wire) gl.disable(gl.BLEND);
+      if ((feather && !inLayer) || wire) gl.disable(gl.BLEND);
     },
   };
 }

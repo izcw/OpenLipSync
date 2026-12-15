@@ -8,12 +8,10 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from tracking import ROOT, detector, gap, measure
+from ..paths import EVIDENCE as OUT, LIB, STORE
+from ..tracking import detector, gap, measure
 
 
-STORE = ROOT / 'output/口型网格实验'
-OUT = STORE / '验收'
-LIB = ROOT / 'experiments/口型驱动对比/web'
 FONT = ImageFont.truetype('C:/Windows/Fonts/msyh.ttc', 19)
 
 

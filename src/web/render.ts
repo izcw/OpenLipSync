@@ -102,7 +102,6 @@ interface SolvedRig {
   jaw: number;
   tongue: number[];
   lipAperture: number;
-  photometric: boolean;
 }
 export function stage(
   meshCanvas: HTMLCanvasElement | null,
@@ -318,51 +317,34 @@ export function stage(
       tongue,
       lipAperture,
     } = rig;
+    // Warm the optical estimate before playback. A truly closed resting
+    // portrait needs no warp. Closing a talking actor still uses its pixel grid.
+    const optics = portraitOptics(s);
     if (resting) {
-      // Read the first optical sample before playback, off the attack frame.
-      portraitOptics(s);
       if (apertureProfile(s.p).every((gap) => gap < 0.005)) return;
-      fillSurface(
-        surface,
-        lips,
-        s.p,
-        (p) => pos(uv(p, s)),
-        actorCoordinates(s),
-        null,
-        null,
-        null,
-        null,
-        false,
-        0,
-        0,
-        null,
-        LAYERS + 1,
-      );
-      actor.vertices(frontSurface);
-      actor.draw(triangles, [1, 1, 1], s.image, s.image, 0, false, true);
-      return;
-    }
-    if (lipsAtRest && !tissue?.some((p) => p.some((v) => Math.abs(v) > 0.0001))) return;
-    const lipRoll = smoothStep(clip(aperture / 0.13, 0, 1));
+    } else if (lipsAtRest && !tissue?.some((p) => p.some((v) => Math.abs(v) > 0.0001))) return;
+    const lipRoll = resting ? 0 : smoothStep(clip(aperture / 0.13, 0, 1));
     fillSurface(
       surface,
       lips,
       s.p,
       (p) => pos(uv(p, s)),
       actorCoordinates(s),
-      tissue,
-      expression,
+      resting ? null : tissue,
+      resting ? null : expression,
       null,
       null,
       false,
       lipRoll,
-      rounding,
-      dental,
+      resting ? 0 : rounding,
+      resting ? null : dental,
       LAYERS + 1,
     );
     actor.vertices(frontSurface);
-    if (lipsAtRest) {
-      actor.draw(skinSurface, [1, 1, 1], s.image, s.image, 0, false, true);
+    actor.beginPortrait(surface, optics.span);
+    if (resting || lipsAtRest) {
+      actor.draw(resting ? triangles : skinSurface, [1, 1, 1], s.image, s.image, 0, false, true);
+      actor.finishPortrait(optics.sigma, s.image);
       return;
     }
     const mat = rig.material;
@@ -384,7 +366,6 @@ export function stage(
     actor.draw(cavity, [0.2, 0.065, 0.075]);
     actor.mask(2);
     const gap = aperture;
-    const optics = portraitOptics(s);
     if (gap > 0) {
       const projectOral = (p: number[]) => {
         const point = p.map((v, k) => v * mouthWidth + mouthOrigin[k]);
@@ -411,18 +392,16 @@ export function stage(
         lipAperture,
         rig.fine,
         rig.fine ? mat?.dental : null,
-        rig.photometric
-          ? {
-              upper: (lips[25][1] - mouthOrigin[1]) / mouthWidth,
-              lower: (lips[35][1] - mouthOrigin[1]) / mouthWidth,
-              lateral: optics.lateral,
-              warmth: optics.warmth,
-            }
-          : null,
+        {
+          upper: (lips[25][1] - mouthOrigin[1]) / mouthWidth,
+          lower: (lips[35][1] - mouthOrigin[1]) / mouthWidth,
+          lateral: optics.lateral,
+          warmth: optics.warmth,
+        },
       );
     }
     actor.mask(0);
-    if (gap > 0) actor.matchAperture(surface, optics.sigma * (1 - (rig.fine ? 0.46 : 0.14) * lipRoll));
+    actor.finishPortrait(optics.sigma, s.image);
     // Measure the visible gap perpendicular to the projected mouth, including head roll.
     const dx = (surface[(N / 2) * 7] - surface[0]) * actorCanvas.width * 0.5;
     const dy = (surface[(N / 2) * 7 + 1] - surface[1]) * actorCanvas.height * 0.5;
@@ -839,7 +818,6 @@ export function stage(
           pts.every((p, i) => p.every((v, k) => Math.abs(v - neutral[i][k]) < 1e-6)));
       const rig = {
         fine: quality === 'detail',
-        photometric: quality !== 'basic',
         material,
         lips: meshLips,
         resting,

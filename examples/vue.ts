@@ -30,12 +30,12 @@ createApp({
       h(
         'select',
         {
-          'aria-label': '画质',
+          'aria-label': '合成方案',
           value: quality.value,
           onChange: (e: Event) => (quality.value = (e.target as HTMLSelectElement).value as Quality),
         },
         ['basic', 'balanced', 'detail'].map((value, i) =>
-          h('option', { value }, ['基础', '融合', '精细'][i]),
+          h('option', { value }, ['唇部形变', '素材融合', '精细渲染'][i]),
         ),
       ),
       h('button', { onClick: () => (show.value = !show.value) }, show.value ? '卸载' : '挂载'),

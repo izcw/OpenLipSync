@@ -19,6 +19,19 @@ fs.mkdirSync(folder, { recursive: true });
     await p.waitForFunction(() =>
       document.querySelector<HTMLElement>('#state')!.textContent.includes('就绪'),
     );
+    const plans = p.locator('#quality');
+    assert.deepEqual(await plans.locator('option').allTextContents(), ['唇部形变', '素材融合', '精细渲染']);
+    assert.equal(await plans.inputValue(), 'balanced');
+    await plans.selectOption('basic');
+    assert.equal(await p.evaluate(() => localStorage.getItem('rigQuality')), 'basic');
+    await p.click('[popovertarget="quality-help"]:not([popovertargetaction])');
+    await p.waitForFunction(() => document.querySelector('#portraitPixels')?.textContent?.includes('px'));
+    const summary = await p.locator('#quality-help').innerText();
+    for (const name of await plans.locator('option').allTextContents()) assert(summary.includes(name));
+    const [w, h] = await p.evaluate(() => [result.width, result.height]);
+    assert(summary.includes(w + ' × ' + h + ' px'));
+    await p.keyboard.press('Escape');
+    await plans.selectOption('balanced');
     const transition = await p.evaluate(async () => {
       const { sampleSpeech } = await import('./profile.js');
       const neutral: import('../src/web/openlipsync.js').Point[] = [[0, 0, 0]];

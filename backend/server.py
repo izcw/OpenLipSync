@@ -13,9 +13,7 @@ import uuid
 
 import io
 import wave
-import american
-import cantonese
-from typing import Literal
+from typing import Annotated, Literal
 
 Language=Literal["zh-CN","en-US","yue-HK"]
 VOICES={"zh-CN":("cmn","Chinese (Mandarin)_Warm_Girl","Chinese"),"en-US":("en-us","English_expressive_narrator","English"),"yue-HK":("yue","Cantonese_GentleLady","Chinese,Yue")}
@@ -23,21 +21,20 @@ VOICES={"zh-CN":("cmn","Chinese (Mandarin)_Warm_Girl","Chinese"),"en-US":("en-us
 import cv2
 import numpy as np
 import requests
-import uvicorn
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from tracking import actor_region, find_actor_region, ROOT, detector, measure, predict, track, train_speech
-from mandarin import Pronunciation, gesture, lip_goal, REST_LIPS
+from .tracking import actor_region, find_actor_region, detector, measure, predict, track, train_speech
+from .phonetics import american, cantonese
+from .phonetics.mandarin import Pronunciation, gesture, lip_goal, REST_LIPS
 
-from lab_paths import HERE, FFMPEG as FF
-STORE = ROOT/'output/口型网格实验'
+from .media import ff, synchronized_audio
+from .paths import BRIDGE, LIB, POSES, PROJECT_ROOT, STORE, WEB, WORKSPACE
+
 STORE.mkdir(parents=True, exist_ok=True)
-LIB = ROOT/'experiments/口型驱动对比/web'
-POSES = ROOT/'output/数字人动作/阿央/正面嘴型参考'
 PORT = 18779
 KEY = os.environ.pop('MINIMAX_API_KEY','')
 LOCK = threading.Lock()
@@ -46,7 +43,7 @@ app = FastAPI(version="1.0.0",docs_url=None,redoc_url=None)
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=['localhost','127.0.0.1'])
 BASELINES = {name: LIB/(name+'.mp4') for name in ['dh-mini','gan','wav','muse']}
 BASELINES['latent'] = LIB/'latent.mp4'
-BASELINES['xingyun'] = ROOT/'output/数字人调试/原唇纹理对照/星云与阿央-整头说话对比.mp4'
+BASELINES['xingyun'] = WORKSPACE/'output/数字人调试/原唇纹理对照/星云与阿央-整头说话对比.mp4'
 
 
 @app.middleware('http')
@@ -55,35 +52,6 @@ async def local_posts(request:Request,call_next):
         request.headers.get('origin') not in (None,'http://127.0.0.1:18779','http://localhost:18779')):
         return JSONResponse({'detail':'仅接受实验页面的请求'},403)
     return await call_next(request)
-
-
-def ff(args):
-    result=subprocess.run([str(FF),'-nostdin','-hide_banner','-loglevel','error','-y',*map(str,args)],
-                          capture_output=True,timeout=220)
-    if result.returncode:
-        raise ValueError('媒体解码失败，请使用可播放的视频或音频文件。')
-    return result.stdout
-
-
-def synchronized_audio(clip, reference, pcm):
-    """Correct cumulative timestamp gaps introduced by edits and concatenation.
-
-    Keep the original samples for short packet padding. A longer mismatch
-    must not stretch silence over a missing video track or an edited outro.
-    """
-    times = reference.get('times', [])
-    if not pcm or len(times) < 2 or not clip.is_file():
-        return pcm
-    duration = times[-1] + float(np.median(np.diff(times)))
-    drift = abs(len(pcm) / 32 - duration)
-    if drift <= 64 or duration >= 180000:
-        return pcm
-    adjusted = ff(['-i', clip, '-vn', '-af',
-                   'aresample=16000:async=160:min_hard_comp=0.02:first_pts=0',
-                   '-ac', '1', '-f', 's16le', 'pipe:1'])
-    if adjusted and abs(len(adjusted) / 32 - duration) < drift:
-        return adjusted
-    return pcm
 
 
 def bundle(folder, src, audio=None, *, actor=False):
@@ -226,8 +194,8 @@ def data(key:str,name:str):
                 temp.replace(path)
             if saved.get('hasAudio') and not saved.get('tongueSource') and (path.parent/'audio.pcm').is_file():
                 try:
-                    run=subprocess.run([sys.executable,'-X','utf8',str(HERE/'reference_audio.py'),str(path.parent/'audio.pcm')],
-                                       capture_output=True,timeout=180,check=True)
+                    run=subprocess.run([sys.executable,'-X','utf8','-m','backend.reference_audio',str(path.parent/'audio.pcm')],
+                                       cwd=PROJECT_ROOT,capture_output=True,timeout=180,check=True)
                     result=json.loads(run.stdout)
                     save_reference_tongue(path,saved,result['poses'],result['text'],'asr' if result['text'] else 'no-speech')
                 except (subprocess.SubprocessError,ValueError,OSError):
@@ -494,8 +462,23 @@ def speech_fit(folder):
         raise HTTPException(422, '有声参考中的有效唇形不足。') from exc
 
 
+# Browser overrides belong only to the current request. Keep secrets out of
+# the JSON model, public cache identifiers and the shared process environment.
+Authorization = Annotated[str | None, Header()]
+
+
+def speech_key(authorization: str | None) -> str:
+    if authorization is None:
+        return KEY
+    scheme, _, token = authorization.partition(' ')
+    if scheme.lower() != 'bearer' or not token or any(not 33 <= ord(c) <= 126 for c in token):
+        raise HTTPException(400, '请检查 MiniMax API Key 格式。')
+    return token
+
+
 @app.post('/api/speech')
-def speech(body:Speech):
+def speech(body: Speech, authorization: Authorization = None):
+    api_key = speech_key(authorization)
     folder=resource(body.reference)
     text=body.text.strip()
     if not text:
@@ -517,7 +500,7 @@ def speech(body:Speech):
                 temp.write_text(json.dumps(motion,separators=(',',':')),encoding='utf8')
                 temp.replace(cached)
             return {'id':key}
-        return synthesize(speech_fit(folder),text,key,body.language)
+        return synthesize(speech_fit(folder),text,key,body.language,api_key)
 
 
 def align_tongue(motion,pronunciation,pcm):
@@ -537,14 +520,14 @@ def align_speech_frames(frames,pronunciation,pcm,*,complete=False):
             frame['guideGap']=frame['guideLips'][0]
 
 
-def synthesize(fitted,text,key,language):
-    if not KEY:
-        raise HTTPException(503,'MiniMax 凭据未配置。')
+def synthesize(fitted, text, key, language, api_key):
+    if not api_key:
+        raise HTTPException(503,'请在「音频驱动」中保存 MiniMax API Key，或配置服务端凭据。')
     try:
         phonetics,voice,boost=VOICES[language]
         pronunciation=Pronunciation(text,phonetics)
         response=requests.post('https://api.minimax.cn/v1/t2a_v2',
-            headers={'Authorization':'Bearer '+KEY},
+            headers={'Authorization':'Bearer '+api_key},
             json={'model':'speech-2.8-turbo','text':text,'stream':False,
                   'voice_setting':{'voice_id':voice},'language_boost':boost,
                   'audio_setting':{'format':'mp3','sample_rate':32000,'channel':1}},timeout=75)
@@ -631,16 +614,16 @@ async def audio_blocks(reader, fitted, guide):
             return
 
 
-async def open_bridge(language):
+async def open_bridge(language, api_key):
     return await asyncio.create_subprocess_exec(
-        'node', str(HERE / 'dist/bidi.mjs'),
+        'node', str(BRIDGE),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        env={**os.environ, 'MINIMAX_API_KEY': KEY, 'RIG_VOICE': VOICES[language][1],
+        env={**os.environ, 'MINIMAX_API_KEY': api_key, 'RIG_VOICE': VOICES[language][1],
              'RIG_BOOST': VOICES[language][2]},
         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), limit=8 * 1024 * 1024)
 
 
-async def stream_packets(text, language, fitted):
+async def stream_packets(text, language, fitted, api_key):
     def line(data):
         return json.dumps(data, separators=(',', ':')) + '\n'
 
@@ -649,7 +632,7 @@ async def stream_packets(text, language, fitted):
     # submit text once both preparations succeed.
     pending = asyncio.create_task(asyncio.to_thread(Pronunciation, text, VOICES[language][0]))
     try:
-        proc = await open_bridge(language)
+        proc = await open_bridge(language, api_key)
         guide = await pending
         proc.stdin.write(line({'text': text}).encode())
         await proc.stdin.drain()
@@ -675,21 +658,21 @@ async def stream_packets(text, language, fitted):
 
 
 @app.post('/api/speech-stream')
-async def speech_stream(body: Speech):
+async def speech_stream(body: Speech, authorization: Authorization = None):
+    api_key = speech_key(authorization)
     folder = resource(body.reference)
-    if not KEY:
-        raise HTTPException(503, 'MiniMax 凭据未配置。')
+    if not api_key:
+        raise HTTPException(503, '请在「音频驱动」中保存 MiniMax API Key，或配置服务端凭据。')
     text = body.text.strip()
     if not text:
         raise HTTPException(400, '请输入试读内容并选择有声参考。')
     fitted = await asyncio.to_thread(speech_fit, folder)
-    return StreamingResponse(stream_packets(text, body.language, fitted),
+    return StreamingResponse(stream_packets(text, body.language, fitted, api_key),
                              media_type='application/x-ndjson',
                              headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
 
 
-WEB = HERE / 'dist/web'
-if not (WEB / 'app.js').is_file() or not (HERE / 'dist/bidi.mjs').is_file():
+if not (WEB / 'app.js').is_file() or not BRIDGE.is_file():
     raise RuntimeError('请在 OpenLipSync 目录执行 npm ci 和 npm run build:web。')
 
 
@@ -702,9 +685,3 @@ async def revalidate_modules(request: Request, call_next):
 
 
 app.mount('/',StaticFiles(directory=WEB,html=True))
-if __name__=='__main__':
-    initialize()
-    if KEY:
-        from speech_pose import encoder
-        encoder()
-    uvicorn.run(app,host='127.0.0.1',port=PORT,access_log=False)

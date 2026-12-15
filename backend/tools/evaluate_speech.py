@@ -6,13 +6,11 @@ a 240 ms margin on both sides. This does not test new-speaker generalization.
 import argparse
 import json
 from pathlib import Path
-import sys
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from server import synchronized_audio
-from tracking import fit_features, project_features, recording_samples, SPEECH_CONTEXT_MS, SPEECH_RIDGE
+from ..media import synchronized_audio
+from ..tracking import fit_features, project_features, recording_samples, SPEECH_CONTEXT_MS, SPEECH_RIDGE
 
 
 def measurements(p, scale):

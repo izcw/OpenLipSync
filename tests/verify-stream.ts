@@ -45,15 +45,86 @@ try {
     events.push({ done: true });
     await route.fulfill({ body: events.map((o) => JSON.stringify(o)).join('\n') });
   });
+  // Keep synthesis local: only the transport needs testing here. Use a real
+  // MP3 from the demo and a held response to simulate leaving mid-request.
+  let holdSentence = true;
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/speech', async (route) => {
+    if (holdSentence) await delayed;
+    await route.fulfill({ json: { id: 'offline' } });
+  });
+  await page.route('**/data/offline/track.json', (route) => route.fulfill({ json: track }));
+  await page.route('**/data/offline/speech.mp3', (route) =>
+    route.continue({ url: root + '/voices/xi1.mp3' }),
+  );
   await page.goto(root);
   await page.waitForFunction(() => document.querySelector('#state')?.textContent?.includes('就绪'));
+  const videoTab = page.getByRole('tab', { name: '视频参考' });
+  const audioTab = page.getByRole('tab', { name: '音频驱动' });
+  assert.equal(await videoTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await page.locator('#voicePanel').isVisible(), false);
+  assert.equal(await page.getByRole('tablist', { name: '驱动方式' }).getByRole('tab').count(), 2);
+  const play = page.locator('#play');
+  const reference = page.locator('#ref');
+  const videoTime = () => reference.evaluate((v: HTMLVideoElement) => v.currentTime);
+  const label = await page.textContent('#sourceLabel');
+  await play.click();
+  await page.waitForFunction(() => document.querySelector<HTMLVideoElement>('#ref')!.currentTime > 0.1);
+  await videoTab.press('ArrowRight');
+  assert.ok(await reference.evaluate((v: HTMLVideoElement) => v.paused));
+  const pausedAt = await videoTime();
+  assert.equal(await page.locator('#videoPanel').isVisible(), false);
+  assert.equal(await page.locator('#trace').isVisible(), false);
+  assert.ok(await page.locator('#voicePanel').isVisible());
+  assert.equal(await page.locator('aside #text').count(), 0);
+  const speak = page.locator('#speak');
+  const audio = page.locator('#audio');
+  const sentenceRequest = page.waitForRequest('**/api/speech');
+  await speak.click();
+  await sentenceRequest;
+  await videoTab.click();
+  holdSentence = false;
+  release();
+  await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('#play')!.disabled);
+  assert.equal(await page.textContent('#sourceLabel'), label);
+  assert.equal(await videoTime(), pausedAt);
+  assert.equal(await audio.getAttribute('src'), null);
+
+  await audioTab.click();
+  await speak.click();
+  await page.waitForFunction(() => document.querySelector<HTMLAudioElement>('#audio')!.currentTime > 0.05);
+  await videoTab.click();
+  assert.ok(await audio.evaluate((el: HTMLAudioElement) => el.paused));
+  const audioTime = await audio.evaluate((el: HTMLAudioElement) => el.currentTime);
+  assert.equal(await videoTime(), pausedAt);
+  await audioTab.click();
+  assert.equal(await audio.evaluate((el: HTMLAudioElement) => el.currentTime), audioTime);
+  await page.locator('#prevStep').click();
+  await page.waitForFunction(
+    (stamp) => document.querySelector<HTMLAudioElement>('#audio')!.currentTime < stamp,
+    audioTime,
+  );
+  assert.equal(await videoTime(), pausedAt);
+  await page.locator('#text').fill('   ');
+  await speak.click();
+  assert.match(await page.innerText('#voiceStatus'), /输入/);
+  assert.equal(await audio.getAttribute('src'), null);
+  await page.locator('#text').evaluate((input: HTMLTextAreaElement) => {
+    input.value = input.defaultValue;
+    input.dispatchEvent(new Event('input'));
+  });
   const live = page.locator('#live');
   const voice = page.locator('#voiceLanguage');
   await live.click();
   await page.locator('#live[data-measurement]').waitFor();
   await live.click();
   assert.equal(await live.textContent(), '实时试读');
+  await page.waitForFunction(() => document.querySelector<HTMLButtonElement>('#play')?.disabled);
+  assert.equal(await audioTab.getAttribute('aria-selected'), 'true');
+  await videoTab.click();
   await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('#play')?.disabled);
+  await audioTab.click();
 
   await voice.selectOption('yue-HK');
   assert.equal(await page.getAttribute('#yueTab', 'aria-selected'), 'true');
@@ -88,8 +159,27 @@ try {
   await page.locator('#phoneCards button').first().click();
   await page.locator('#live[aria-pressed=false]').waitFor();
   await page.locator('#phoneCards [aria-pressed=true]').waitFor();
+  // Stop a new stream by changing driver, then ensure no hidden speech can
+  // take focus back or make the shared play key restart the wrong source.
+  await live.click();
+  await page.locator('#live[data-measurement]').waitFor();
+  await audioTab.press('Home');
+  assert.equal(await live.getAttribute('aria-pressed'), 'false');
+  assert.equal(await videoTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await page.textContent('#sourceLabel'), label);
+  await page.keyboard.press('Space');
+  await page.waitForFunction(() => !document.querySelector<HTMLVideoElement>('#ref')!.paused);
+  await play.click();
+  await videoTab.press('End');
+  assert.equal(await page.inputValue('#text'), '自訂試讀內容');
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#state')?.textContent?.includes('就绪'));
+  assert.equal(await videoTab.getAttribute('aria-selected'), 'true');
   assert.deepEqual(errors, []);
-  console.log('PCM clock, three locales, cancellation, gap recovery and demo takeover passed', timing);
+  console.log(
+    'Driver tabs, sentence playback, PCM clock, three locales, cancellation, gap recovery and demo takeover passed',
+    timing,
+  );
 } finally {
   await browser.close();
 }

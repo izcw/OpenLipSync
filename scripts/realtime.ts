@@ -99,6 +99,7 @@ fs.mkdirSync(out, { recursive: true });
     await page.locator('#cutaway').uncheck();
     let voice;
     if (process.argv.includes('--speech')) {
+      await page.locator('#audioTab').click();
       await page.locator('#voiceLanguage').selectOption(locale);
       await page.locator('#text').fill(scripts[locale]);
       await page.locator('#live').click();
@@ -134,6 +135,7 @@ fs.mkdirSync(out, { recursive: true });
         fs.writeFileSync(path.join(out, '阿央-实时语音驱动.webm'), Buffer.from(video, 'base64'));
       }
       await page.locator('#live[aria-pressed=false]').waitFor();
+      await page.locator('#videoTab').click();
       await page.waitForFunction(() =>
         document.querySelector<HTMLElement>('#sourceLabel')!.textContent.includes('有声参考样片'),
       );

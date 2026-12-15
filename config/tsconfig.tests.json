@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "rootDirs": ["../src/web", "../tests", "../scripts", "../dist/web", "../src", "../dist"]
+  },
+  "include": ["../tests", "../scripts/*.ts"]
+}

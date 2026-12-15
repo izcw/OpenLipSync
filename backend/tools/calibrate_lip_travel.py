@@ -6,9 +6,9 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from tracking import ROOT, detector, measure
+from ..paths import CALIBRATION as STORE
+from ..tracking import detector, measure
 
-STORE = ROOT / 'output/口型网格实验/三语视频'
 
 def landmarks(path):
     cap = cv2.VideoCapture(str(path))
@@ -86,7 +86,7 @@ if __name__=='__main__':
 
 # Recreate the inputs for node tests/verify-travel.mts from the local speaker holdout.
 def export_holdout():
-    from tracking import track
+    from ..tracking import track
     out = STORE.parent / '验收' / '真人开口'
     out.mkdir(parents=True,exist_ok=True)
     for language, speakers in [('zh-CN',['060','139','190']),('en-US',['1001','1006']),('yue-HK',['Lo'])]:

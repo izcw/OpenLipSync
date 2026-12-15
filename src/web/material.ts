@@ -3,7 +3,19 @@
 import type { Quality, Frame } from './openlipsync.js';
 import type { MaterialSample, Contour, TextureImage, Portrait } from './types.js';
 import { lipAxes, dot } from './retarget.js';
-import { diff, smoothStep, uv, len, curve, N, mix, clip, width, LIP } from './geometry.js';
+import {
+  diff,
+  smoothStep,
+  uv,
+  len,
+  curve,
+  N,
+  mix,
+  clip,
+  width,
+  LIP,
+  projectedMouthWidth,
+} from './geometry.js';
 import { topology, lipMaterialUV } from './surface.js';
 
 interface DentalPixel {
@@ -69,7 +81,7 @@ function fitResidual(features: number[][]) {
 }
 // Enhance luminance in registered lip space once, before motion blending.
 // Columns wrap around the lip contour. Rows stop at the wet line and skin.
-function detailStrip(layer: HTMLCanvasElement) {
+function detailStrip(layer: HTMLCanvasElement, density: number) {
   const { width: w, height: h } = layer;
   const image = layer.getContext('2d')!.getImageData(0, 0, w, h);
   const rgba = image.data,
@@ -88,8 +100,8 @@ function detailStrip(layer: HTMLCanvasElement) {
             light[y * w + ((x + dx) % w)] +
             light[Math.max(0, y - dy) * w + x] +
             light[Math.min(h - 1, y + dy) * w + x]);
-      const fade = smoothStep(Math.min(1, Math.min(y, h - 1 - y) / 4));
-      const contrast = band(2, 2) * 0.9 + band(7, 6) * 1.25;
+      const fade = smoothStep(Math.min(1, Math.min(y, h - 1 - y) / (4 * density)));
+      const contrast = band(2 * density, 2 * density) * 0.9 + band(7 * density, 6 * density) * 1.25;
       // Soft limit keeps isolated highlights and dark creases from clipping.
       const gain = fade * 12 * Math.tanh(contrast / 12);
       for (let k = i * 4; k < i * 4 + 3; k++) rgba[k] += gain;
@@ -190,79 +202,102 @@ function fitDentalBand(bands: DentalPoint[][], lower: number) {
   return { color: [...rgb, edge], curve: slopes.length ? clip(median(slopes), -0.005, 0.032) : null };
 }
 
+// Interpolate calibrated photographs before combining them in lip space.
+// Read all channels from the same four texels, including at the UV seam.
+function sampleRGB(data: ImageData, u: number, v: number, out: Uint8ClampedArray, dst: number) {
+  const { width: w, height: h, data: rgba } = data;
+  const x = clip(u * w - 0.5, 0, w - 1),
+    y = clip(v * h - 0.5, 0, h - 1);
+  const l = Math.floor(x),
+    t = Math.floor(y);
+  const dx = x - l,
+    dy = y - t;
+  const a = (t * w + l) * 4,
+    b = l === w - 1 ? a : a + 4,
+    step = t === h - 1 ? 0 : w * 4;
+  for (let k = 0; k < 3; k++) {
+    const top = rgba[a + k] * (1 - dx) + rgba[b + k] * dx;
+    const bottom = rgba[a + step + k] * (1 - dx) + rgba[b + step + k] * dx;
+    out[dst + k] = top * (1 - dy) + bottom * dy;
+  }
+}
+
 function buildMaterial(samples: MaterialSample[]) {
+  // Cosine-spaced columns are widest at the incisors (pi * span / N).
+  // Size the cached atlas from the actor's best source, not the current
+  // preview or the reference speaker. Cap memory for multi-photo sets.
+  const reference = samples[0].meshLipImage;
+  const pixelsAcross = Math.max(
+    ...samples.map(projectedMouthWidth),
+    reference ? (reference.width * 159) / 910 : 0,
+  );
+  const density = clip(Math.ceil((Math.PI * pixelsAcross) / N), 1, 4);
+  const columns = N * density;
   const span = width(samples[0].p),
-    height = LIP + 1;
+    height = LIP * density + 1;
   const canvas = Object.assign(document.createElement('canvas'), { revision: 0 });
-  canvas.width = N;
+  canvas.width = columns;
   canvas.height = height;
   canvas.revision = 0;
   const ctx = canvas.getContext('2d')!;
   const probe = document.createElement('canvas'),
     read = probe.getContext('2d', { willReadFrequently: true })!;
   const atlasUV = new Float32Array(topology.vertices * 3);
-  const registered = lipMaterialUV();
+  const registered = lipMaterialUV(density);
   // The registered high-resolution specimen contributes fine lip detail
   // to the actor as well as to the inspection model.
-  const reference = samples[0].meshLipImage;
-  let detail: Uint8ClampedArray | undefined;
+  let detail: ImageData | undefined;
   if (reference) {
     probe.width = reference.width;
     probe.height = reference.height;
     read.drawImage(reference, 0, 0);
-    detail = read.getImageData(0, 0, probe.width, probe.height).data;
+    detail = read.getImageData(0, 0, probe.width, probe.height);
   }
+  const referenceColor = new Uint8ClampedArray(3);
   const bands: DentalPoint[][][] = [];
   const strips = samples.map((sample, index) => {
     const { image: photo, p } = sample;
     probe.width = photo.width;
     probe.height = photo.height;
     read.drawImage(photo, 0, 0);
-    const pixels = read.getImageData(0, 0, probe.width, probe.height).data;
-    bands.push(dentalBands(sample, pixels, probe.width, probe.height));
-    const strip = ctx.createImageData(N, height);
-    const pixel = (x: number, y: number, k: number) => pixels[4 * (y * probe.width + x) + k];
-    for (let i = 0; i < N; i++) {
-      const inside = curve(p, i, 20),
-        outside = curve(p, i, 0);
+    const pixels = read.getImageData(0, 0, probe.width, probe.height);
+    bands.push(dentalBands(sample, pixels.data, probe.width, probe.height));
+    const strip = ctx.createImageData(columns, height);
+    for (let i = 0; i < columns; i++) {
+      const inside = curve(p, i / density, 20),
+        outside = curve(p, i / density, 0);
       for (let j = 0; j < height; j++) {
-        const f = j / LIP,
-          idx = j * N + i;
+        const f = j / (height - 1),
+          idx = j * columns + i,
+          offset = idx * 4;
         const [u, v] = uv(mix(inside, outside, 0.19 + 0.73 * smoothStep(f)), sample);
-        const x = clip(u * probe.width - 0.5, 0, probe.width - 1.001),
-          y = clip(v * probe.height - 0.5, 0, probe.height - 1.001);
-        const l = Math.floor(x),
-          t = Math.floor(y),
-          dx = x - l,
-          dy = y - t;
-        for (let k = 0; k < 3; k++) {
-          const row = (r: number) => pixel(l, r, k) * (1 - dx) + pixel(l + 1, r, k) * dx;
-          let value = row(t) * (1 - dy) + row(t + 1) * dy;
-          if (detail && reference) {
-            const col = Math.floor(registered[3 * idx] * reference.width);
-            const line = Math.floor(registered[3 * idx + 1] * reference.height);
-            const texel = detail[4 * (line * reference.width + col) + k];
-            value += 0.36 * clip(texel - value, -40, 40);
+        sampleRGB(pixels, u, v, strip.data, offset);
+        if (detail) {
+          sampleRGB(detail, registered[3 * idx], registered[3 * idx + 1], referenceColor, 0);
+          for (let k = 0; k < 3; k++) {
+            const value = strip.data[offset + k];
+            strip.data[offset + k] = value + 0.36 * clip(referenceColor[k] - value, -40, 40);
           }
-          strip.data[idx * 4 + k] = value;
         }
-        const offset = idx * 4;
-        if (j < 5 && strip.data[offset + 1] > 142 && strip.data[offset] - strip.data[offset + 1] < 22) {
+        if (
+          j < 5 * density &&
+          strip.data[offset + 1] > 142 &&
+          strip.data[offset] - strip.data[offset + 1] < 22
+        ) {
           const [mx, my] = uv(mix(inside, outside, 0.57), sample);
-          const sx = clip(Math.floor(mx * probe.width), 0, probe.width - 1);
-          const sy = clip(Math.floor(my * probe.height), 0, probe.height - 1);
-          for (let k = 0; k < 3; k++) strip.data[offset + k] = pixel(sx, sy, k);
+          sampleRGB(pixels, mx, my, strip.data, offset);
         }
         strip.data[offset + 3] = 255;
-        if (index === 0) {
-          atlasUV[idx * 3] = (i + 0.5) / N;
-          atlasUV[idx * 3 + 1] = (j + 0.5) / height;
-          atlasUV[idx * 3 + 2] = registered[idx * 3 + 2] * smoothStep(clip((1 - f) * 3, 0, 1));
+        if (index === 0 && i % density === 0 && j % density === 0) {
+          const k = ((j / density) * N + i / density) * 3;
+          atlasUV[k] = (i + 0.5) / columns;
+          atlasUV[k + 1] = (j + 0.5) / height;
+          atlasUV[k + 2] = registered[idx * 3 + 2] * smoothStep(clip((1 - f) * 3, 0, 1));
         }
       }
     }
     const layer = document.createElement('canvas');
-    layer.width = N;
+    layer.width = columns;
     layer.height = height;
     layer.getContext('2d')!.putImageData(strip, 0, 0);
     return layer;
@@ -284,10 +319,10 @@ function buildMaterial(samples: MaterialSample[]) {
     const raw = materialWeights(features, goal);
     const fine = quality === 'detail';
     const weights = fine ? refine(raw) : raw;
-    const layers = fine ? (enhanced ??= strips.map(detailStrip)) : strips;
+    const layers = fine ? (enhanced ??= strips.map((layer) => detailStrip(layer, density))) : strips;
     if (layers !== previousLayers || weights.some((w, i) => Math.abs(w - previous[i]) > 0.006)) {
       previousLayers = layers;
-      ctx.clearRect(0, 0, N, height);
+      ctx.clearRect(0, 0, columns, height);
       let sum = 0;
       weights.forEach((w, i) => {
         if (w < 0.001) return;
@@ -381,104 +416,157 @@ export function enamelExposure(video: HTMLVideoElement, frame: Frame) {
   referenceExposure.set(frame, result);
   return result;
 }
-// Estimate the native edge spread of the upper lip. The median of five
-// transects rejects a specular highlight or a single compression block.
+// Measure the photographed edges, not the rendered teeth or the source
+// speaker. Use the nearest pixel axis to avoid adding interpolation blur
+// to the measurement, then correct for the tilt of the lip normal.
 let lipProbe: CanvasRenderingContext2D | undefined;
 interface OpticalProfile {
   time: number;
   width: number;
   height: number;
+  span: number;
   sigma: number;
   light: number;
   lateral: number;
   warmth: number;
+  source?: string;
   revision?: number;
 }
 const opticalWidths = new WeakMap<TextureImage, OpticalProfile>();
+export function resetPortraitOptics(image: TextureImage) {
+  opticalWidths.delete(image);
+}
+
 export function portraitOptics(s: Portrait) {
-  const last = opticalWidths.get(s.image);
-  const revision =
-    s.image.revision ?? (s.image instanceof HTMLVideoElement ? s.image.currentTime : undefined);
-  const now = performance.now();
-  const previous = last?.width === s.width && last.height === s.height ? last : undefined;
-  if (previous && (previous.revision === revision || now - previous.time < 750)) return previous;
+  const image = s.image;
+  const mediaTime = image instanceof HTMLVideoElement ? image.currentTime : image.mediaTime;
+  // A paused frame cannot acquire a different optical filter just because
+  // the user opened the help panel, zoomed, or changed synthesis method.
+  const now = mediaTime === undefined ? performance.now() : mediaTime * 1000;
+  const revision = image.revision ?? mediaTime;
+  const source = image instanceof HTMLCanvasElement ? undefined : image.currentSrc;
   const pixel = (p: number[]) => {
     const [u, v] = uv(p, s);
     return [u * s.width, v * s.height];
   };
-  const centers = s.p.slice(3, 8).map(pixel);
-  const span = len(diff(pixel(s.p[0]), pixel(s.p[10])));
-  const radius = clip(Math.round(span * 0.09), 3, 12);
-  const x = Math.floor(Math.min(...centers.map((p) => p[0]))) - 1,
-    y = Math.floor(Math.min(...centers.map((p) => p[1]))) - radius;
-  const w = Math.ceil(Math.max(...centers.map((p) => p[0]))) - x + 2,
-    h = Math.ceil(Math.max(...centers.map((p) => p[1]))) - y + radius + 2;
+  const span = projectedMouthWidth(s);
+  const last = opticalWidths.get(image);
+  // Refresh on a cut, a big change in framing, a new asset or a seek. During
+  // continuous playback reuse a filtered measurement across adjacent frames.
+  const previous =
+    last?.width === s.width &&
+    last.height === s.height &&
+    last.source === source &&
+    Math.abs(span - last.span) <= Math.max(2, 0.18 * last.span) &&
+    (mediaTime === undefined || (now >= last.time && now - last.time < 800))
+      ? last
+      : undefined;
+  if (previous && (revision === previous.revision || now - previous.time < 400)) return previous;
+
+  const radius = clip(Math.round(span * 0.078), 3, 30);
+  const samples = [0, 20].map((start) => s.p.slice(start + 2, start + 9).map(pixel));
+  const centers = samples.flat();
+  const x = Math.max(0, Math.floor(Math.min(...centers.map((c) => c[0]))) - radius * 2);
+  const y = Math.max(0, Math.floor(Math.min(...centers.map((c) => c[1]))) - radius * 2);
+  const w = Math.min(s.width, Math.ceil(Math.max(...centers.map((c) => c[0]))) + radius * 2 + 1) - x;
+  const h = Math.min(s.height, Math.ceil(Math.max(...centers.map((c) => c[1]))) + radius * 2 + 1) - y;
+  const patch = { time: now, width: s.width, height: s.height, span, revision, source };
+  if (!(w > 0 && h > 0 && w <= s.width && h <= s.height))
+    return { ...patch, sigma: 0.65, light: 1, lateral: 0, warmth: 0 };
   lipProbe ??= document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
-  lipProbe.canvas.width = w;
-  lipProbe.canvas.height = h;
-  lipProbe.drawImage(s.image, -x, -y);
-  const rgba = lipProbe.getImageData(0, 0, w, h).data,
-    estimates = [];
-  for (const [cx, cy] of centers) {
-    const gradients = [];
-    let k = 4 * ((Math.round(cy) - y - radius) * w + Math.round(cx) - x);
-    for (let i = 0; i < 2 * radius; i++, k += 4 * w) {
-      gradients.push(Math.max(0, rgba[k + 1] - rgba[k + 4 * w + 1]));
-    }
-    const peak = Math.max(...gradients),
-      j = gradients.indexOf(peak);
-    if (peak >= 3) {
-      let area = peak;
-      for (const dir of [-1, 1])
-        for (let n = j + dir; gradients[n] > peak * 0.12; n += dir) area += gradients[n];
-      estimates.push(clip(area / (2.5066 * peak), 0.4, 2.8));
-    }
+  if (lipProbe.canvas.width !== w || lipProbe.canvas.height !== h) {
+    lipProbe.canvas.width = w;
+    lipProbe.canvas.height = h;
   }
-  estimates.sort((a, b) => a - b);
-  // Linear sampling and the multisampled rim already soften by a fraction
-  // of a source pixel. Apply only the remaining blur to synthetic detail.
-  const measured = estimates[Math.floor(estimates.length / 2)] ?? 0.8;
-  let sigma = clip(
-    Math.sqrt(Math.max(0, measured * measured - 0.45 * 0.45)),
-    0.3,
-    clip(span * 0.018, 0.5, 2.4),
-  );
-  // Follow the curve above the vermilion even under head roll. A short
-  // transect per side reuses the edge probe and ignores transparent pixels.
+  lipProbe.globalCompositeOperation = 'copy';
+  lipProbe.drawImage(image, x, y, w, h, 0, 0, w, h);
+  const rgba = lipProbe.getImageData(0, 0, w, h).data;
+  function index(cx: number, cy: number) {
+    const col = Math.floor(cx) - x,
+      row = Math.floor(cy) - y;
+    return col < 0 || col >= w || row < 0 || row >= h ? -1 : (row * w + col) * 4;
+  }
+  const estimates: number[] = [];
+  const totals = [0, 0],
+    hits = [0, 0];
   let brightness = 0,
     redBlue = 0,
     count = 0;
-  const totals = [0, 0],
-    hits = [0, 0];
   const stride = Math.max(1, Math.round(span * 0.022));
-  for (const [j, [cx, cy]] of centers.entries()) {
-    const side = j < 2 ? 0 : 1;
-    const ix = Math.round(cx) - x,
-      iy = Math.round(cy) - y - radius;
-    for (let row = iy; row < iy + Math.max(1, Math.floor(radius * 0.55)); row++) {
-      for (let col = Math.max(0, ix - stride); col <= Math.min(w - 1, ix + stride); col++) {
-        const k = (row * w + col) * 4;
-        if (rgba[k + 3] < 200) continue;
-        const level = 0.3 * rgba[k] + 0.6 * rgba[k + 1] + 0.1 * rgba[k + 2];
-        brightness += level;
-        redBlue += rgba[k] - rgba[k + 2];
-        count++;
-        if (j !== 2) {
-          totals[side] += level;
-          hits[side]++;
+  // Skin-to-lip and contact-line edges have different intrinsic gradients.
+  // Multiple transects reduce the influence of compression blocks and glints.
+  for (const [band, points] of samples.entries()) {
+    for (let j = 1; j < points.length - 1; j++) {
+      const [cx, cy] = points[j];
+      const [tx, ty] = diff(points[j + 1], points[j - 1]);
+      const length = Math.hypot(tx, ty);
+      if (length < 0.01) continue;
+      const nx = -ty / length,
+        ny = tx / length;
+      const dx = Math.abs(nx) > Math.abs(ny) ? Math.sign(nx) : 0;
+      const dy = dx === 0 ? Math.sign(ny) : 0;
+      const gradients: number[] = [];
+      let prior = -1;
+      for (let i = -radius; i <= radius; i++) {
+        const k = index(cx + i * dx, cy + i * dy);
+        const g = k >= 0 && rgba[k + 3] >= 200 ? rgba[k + 1] : -1;
+        if (i > -radius) gradients.push(g < 0 || prior < 0 ? 0 : prior - g);
+        prior = g;
+      }
+      let peak = 0;
+      for (let i = 1; i < gradients.length; i++)
+        if (Math.abs(gradients[i]) > Math.abs(gradients[peak])) peak = i;
+      const slope = gradients[peak];
+      if (Math.abs(slope) >= 3) {
+        let area = 1;
+        for (const step of [-1, 1]) {
+          for (let i = peak + step; i >= 0 && i < gradients.length; i += step) {
+            const ratio = gradients[i] / slope;
+            if (ratio < 0.16) break;
+            area += ratio;
+          }
+        }
+        if (area * Math.abs(slope) >= 12) {
+          const measured = (area * Math.max(Math.abs(nx), Math.abs(ny))) / Math.sqrt(2 * Math.PI);
+          // Remove the inherent vermilion gradient and the variance of
+          // the final pixel footprint before applying an optical filter.
+          const native = span * (band === 0 ? 0.008 : 0.004);
+          estimates.push(Math.sqrt(Math.max(0, measured ** 2 - native ** 2 - 1 / 12)));
         }
       }
+      if (band !== 0) continue;
+      // Follow the upper lip around head roll. Measure the actor's own
+      // left and right skin illumination, omitting transparent samples.
+      const side = j < 3 ? 0 : 1;
+      for (let i = Math.ceil(radius * 0.5); i <= radius; i++)
+        for (let t = -stride; t <= stride; t++) {
+          const k = index(cx - i * nx + t * ny, cy - i * ny - t * nx);
+          if (k < 0 || rgba[k + 3] < 200) continue;
+          const level = 0.3 * rgba[k] + 0.6 * rgba[k + 1] + 0.1 * rgba[k + 2];
+          brightness += level;
+          redBlue += rgba[k] - rgba[k + 2];
+          count++;
+          if (j !== 3) {
+            totals[side] += level;
+            hits[side]++;
+          }
+        }
     }
   }
+  estimates.sort((a, b) => a - b);
+  const measured =
+    estimates.length >= 3 ? estimates[Math.floor((estimates.length - 1) * 0.42)] : (previous?.sigma ?? 0.65);
   const sample = (value: number, old?: number) => (old === undefined ? value : old + 0.28 * (value - old));
+  // Bound the footprint relative to the mouth so the two tooth bands
+  // stay separate on small faces, including a full body on a 4K canvas.
+  const sigma = sample(clip(measured, 0.3, clip(span * 0.016, 0.52, 4)), previous?.sigma);
   const light = sample(count ? clip((brightness / count - 155) / 360 + 1, 0.8, 1.16) : 1, previous?.light);
   const warmth = sample(count ? clip((redBlue / count - 36) / 850, -0.035, 0.047) : 0, previous?.warmth);
   const lateral = sample(
     hits[0] && hits[1] ? clip((totals[1] / hits[1] - totals[0] / hits[0]) / 375, -0.09, 0.09) : 0,
     previous?.lateral,
   );
-  sigma = sample(sigma, previous?.sigma);
-  const profile = { time: now, width: s.width, height: s.height, sigma, light, lateral, warmth, revision };
-  opticalWidths.set(s.image, profile);
+  const profile = { ...patch, sigma, light, lateral, warmth };
+  opticalWidths.set(image, profile);
   return profile;
 }

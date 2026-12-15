@@ -21,10 +21,10 @@ function Example() {
           onChange={(e) => setGap(e.target.valueAsNumber)}
         />
       </label>
-      <select aria-label="画质" value={quality} onChange={(e) => setQuality(e.target.value as Quality)}>
-        <option value="basic">基础</option>
-        <option value="balanced">融合</option>
-        <option value="detail">精细</option>
+      <select aria-label="合成方案" value={quality} onChange={(e) => setQuality(e.target.value as Quality)}>
+        <option value="basic">唇部形变</option>
+        <option value="balanced">素材融合</option>
+        <option value="detail">精细渲染</option>
       </select>
       <button onClick={() => setShow(!show)}>{show ? '卸载' : '挂载'}</button>
     </>

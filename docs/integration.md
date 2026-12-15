@@ -21,10 +21,22 @@ player.draw();               // 恢复静态人物的闭口状态
 ```
 
 - 每个实例使用独立的空 canvas。初始化异步加载素材并画出第一帧。加载失败或 WebGL 不可用时捕获异常，保留原图或原视频。
-- `quality` 可用 `basic`、`balanced`（默认）、`detail`。完整类型见 [接口源码](../src/web/openlipsync.ts)。`dispose()` 可重复调用。销毁后使用新的 canvas 创建实例。
+- `quality` 选择合成方法，可用 `basic`、`balanced`（默认）、`detail`。完整类型见 [接口源码](../src/web/openlipsync.ts)。`dispose()` 可重复调用。销毁后使用新的 canvas 创建实例。
 - `draw()` 同步返回绘制是否提交。人物正在跳转、视频未就绪或头姿缺失时返回 false 并保留上一帧。true 不代表嘴已经张开。参数越界或实例已释放会抛错。
 - 浏览器暂时丢失 WebGL 上下文时，`draw()` 返回 `false`。宿主仍应按音频时间提交最新状态。浏览器恢复上下文后，播放器重建 GPU 资源并重绘最近一次的有效口型。若人物视频已跳到另一帧，会等宿主传入匹配的头姿再绘制。释放实例会移除恢复监听器。
 - 同一帧只能选择 `pose` 或 `track`。每次传完整状态，不继承上一帧参数。没有后台定时器。无需每帧重新初始化。
+
+## 合成方案和输出像素
+
+| `quality` | 生成方式 | 适用场景 |
+| --- | --- | --- |
+| `basic` 唇部形变 | 用三维网格调整当前画面里的唇形，按张口幅度和人物光线渲染口腔 | 单张照片或算力有限 |
+| `balanced` 素材融合 | 按开口、嘴宽、嘴角和唇高组合人物的口型素材 | 日常播报，默认方案 |
+| `detail` 精细渲染 | 进一步计算唇缘遮挡、牙齿反光与切缘透光。能从清晰露牙素材中估计人物牙色和牙列轮廓 | 近景或素材细节充足时 |
+
+三种方案都使用人物自己的像素和光线。渲染器先生成口型和口腔细节，再按人物嘴部的实际像素宽度和实测边缘清晰度融合。相同 1080p 画布里的全身人物和面部特写，可以有不同的嘴部细节。参考视频仅提供动作信息。
+
+直接传原始人物照片或已解码的 `actor.video`。SDK 按照片的 `naturalWidth × naturalHeight` 或视频的 `videoWidth × videoHeight` 设置输出画布，并保留人物素材的透明度。标定数据应和人物图像保持相同构图与宽高比。宿主用 CSS 设置显示大小，避免在 `draw()` 后写 `canvas.width` 或 `canvas.height` 清空画面。切换方案后用相同的 `timeMs` 再绘制一次即可对比。
 
 ## 实时参数
 
@@ -67,7 +79,7 @@ audio.onpause = () => cancelAnimationFrame(raf);
 audio.onended = () => player.draw();
 ```
 
-`times` 是递增的毫秒时间数组，与 `frames` 等长。`neutral` 和帧的 `p` 均为局部坐标中的 40 个三维点，先外唇后内唇，顺序见 [tracking.py](../tracking.py) 的 OUTER 和 INNER。直接使用服务输出，避免把屏幕像素当作局部坐标。语音按相邻帧插值，参考动作传 `source: 'video'` 按呈现时间采样。超过末帧保持最后状态，结束和打断由宿主复位。独立模块不读取参考画面像素，也不执行工作台的参考牙齿亮度采样。
+`times` 是递增的毫秒时间数组，与 `frames` 等长。`neutral` 和帧的 `p` 均为局部坐标中的 40 个三维点，先外唇后内唇，顺序见 [tracking.py](../backend/tracking.py) 的 OUTER 和 INNER。直接使用服务输出，避免把屏幕像素当作局部坐标。语音按相邻帧插值，参考动作传 `source: 'video'` 按呈现时间采样。超过末帧保持最后状态，结束和打断由宿主复位。独立模块不读取参考画面像素，也不执行工作台的参考牙齿亮度采样。
 
 ```ts
 // video 是人物动作视频，motion 是它自己的 track.json。驱动音频独立计时。
@@ -99,4 +111,6 @@ let callback = video.requestVideoFrameCallback(presented);
 
 语音 text 为 1–200 字符，language 为 zh-CN、yue-HK 或 en-US，reference 为有音频及可用拟合数据的参考 ID。调用会使用服务端 MiniMax 凭据并可能计费。HTTP 非成功状态检查 detail。流式响应先发 neutral，再发多个 {start,pcm,stepMs,frames}，最后 done 为 true。start 是 16 kHz 单声道 PCM 的采样点偏移，pcm 是 Base64 小端有符号 16 位数据。第 i 帧时间为 `start / 16 + i * stepMs` 毫秒。收到 error、断流或打断时停止排程并复位。参考 [Web Audio 播放实现](../src/web/stream.ts)。
 
-本地服务限制 Host 和 POST 来源。不要公开裸服务或把密钥放入浏览器。完整工作台还依赖工作区的模型、音频编码器、人物照片、参考视频和已生成数据，详见 [初始化代码](../server.py)。单独克隆可直接运行静态示例。
+本地调试时，`POST /api/speech` 和 `POST /api/speech-stream` 支持可选的 `Authorization: Bearer <MiniMax API Key>` 请求头，只覆盖本次请求。未传时使用服务端配置。工作台的「音频驱动」可以在可信设备上保存个人 Key、更换或清除，具体见[本地工作台验收](engineering.md#本地工作台验收)。
+
+本地服务限制 Host 和 POST 来源。不要公开裸服务。生产环境请将服务密钥保留在业务后端。完整工作台还依赖工作区的模型、音频编码器、人物照片、参考视频和已生成数据，详见 [初始化代码](../backend/server.py)。单独克隆可直接运行静态示例。

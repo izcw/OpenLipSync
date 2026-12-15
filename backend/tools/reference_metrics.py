@@ -1,6 +1,6 @@
 """Measure tracked reference videos frame by frame. No face pixels are exported.
 
-Example: python scripts/reference_metrics.py path/to/take ... --output metrics.json
+Example: python -m backend.tools.reference_metrics path/to/take ... --output metrics.json
 Each take must contain clip.mp4 and its matching track.json.
 """
 import argparse

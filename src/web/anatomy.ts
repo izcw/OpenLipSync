@@ -971,7 +971,7 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
         }
       }
       // Actor-local lip heights and the portrait's own colour gradient.
-      // No environment is applied to the cutaway, grid or basic preset.
+      // All portrait methods inherit this, while the inspector keeps its own light.
       if(lipLight.y>lipLight.x){
         float side=clamp(p.x*4.,-1.,1.);
         float warmth=lipLight.w;
@@ -1138,7 +1138,9 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
     gl.uniform1f(uniforms.opacity, opacity);
     gl.uniform1f(uniforms.wire, 0);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    // The stencilled cavity owns the coverage tag. In direct mode the
+    // destination is the original portrait, whose alpha is immutable.
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
     gl.drawElements(gl.TRIANGLES, faces.length - first, gl.UNSIGNED_SHORT, first * 2);
     if (showGrid) {
       gl.disable(gl.POLYGON_OFFSET_FILL);

@@ -21,14 +21,31 @@ npm run preview
 | `src/web/profile.ts`、`capture.ts`、`speech.ts` | 轨迹校验、采样、缺帧处理和发音动作 |
 | `src/web/retarget.ts`、`geometry.ts` | 口型重定向、轮廓插值和坐标投影 |
 | `src/web/surface.ts`、`anatomy.ts` | 唇部网格、口腔内壁、舌体、牙冠和下颌 |
-| `src/web/material.ts` | 人物专属材质、牙色校准和视频光照估计 |
+| `src/web/material.ts` | 人物专属材质、牙色校准、人物唇缘和光照估计 |
+| `src/web/portrait-resolve.ts` | 口周局部超采样、按人物像素重采样和清晰度匹配 |
 | `src/web/render.ts`、`webgl.ts` | 解算同一帧的模型与人物姿态，管理着色器、纹理和缓冲区 |
 | `src/web/app.ts`、`stream.ts` | 工作台和实时播放 |
 | `src/web/demo.ts`、`timing.ts`、`articulation.ts` | 例音选择、录音对齐和三维发音演示 |
 | `src/bindings/`、`examples/` | 宿主组件、挂载会话和接入示例 |
 | `web/` | 页面模板、样式和静态素材 |
 | `scripts/`、`tests/` | 构建、资产导出、语音桥接和测试 |
-| `server.py`、`tracking.py`、`speech_pose.py` | 本地 API、视频跟踪和音频特征推理 |
+| `config/` | 应用、命令行、测试和工具的 TypeScript 配置，继承根目录的 `tsconfig.json` |
+| `backend/__main__.py`、`backend/server.py` | 工作台启动、HTTP 接口和本地静态资源 |
+| `backend/paths.py`、`backend/media.py` | 项目路径、外部资源、媒体解码和时间对齐 |
+| `backend/tracking.py`、`backend/speech_pose.py`、`backend/reference_audio.py` | 视频跟踪、语音特征推理与参考原声识别 |
+| `backend/phonetics/` | 普通话、粤语、美式英语的发音规则和独立音素进程 |
+| `backend/tools/` | 离线校准、逐帧分析、声学评估和基准测试 |
+| `tests/python/` | Python 服务、发音和流式协议的离线测试 |
+
+## 人物画质适配
+
+`quality` 只控制材质和光照的生成方式。三维观察窗单独绘制。合成人物使用同一条处理流程。
+
+1. 按素材中嘴部的像素宽度选择口型素材的纹理采样密度，缓存展开后的唇纹。沿人物上唇外缘与内缘的法线估计清晰度，按头部倾斜校正取样方向，忽略透明像素。视频中复用相邻帧的测量结果，人物切换、尺寸变化或大幅跳转后重新取样。
+2. 在投影后的口周区域绘制唇部、内壁、牙列与舌体，共用深度和模板缓冲。通常小嘴部用每轴 4 倍采样，其余用 2 倍。按 GPU 视口和局部纹理上限减到 1 倍。离屏缓冲不可用或区域超限时回退到原尺寸直接绘制。
+3. 先积分到人物原始像素，再按测得的边缘宽度分两次滤波。离屏层以覆盖率和合成范围区分口腔、唇纹及周围皮肤。最终只混合颜色，保留人物画面原有的透明度。局部缓冲按需增长并复用，调试特写只使用 CSS 放大。
+
+`npm run test:sdk` 的 `tests/portrait-matching.ts` 用同一人物、姿态和多种像素密度做浏览器回读，检查软焦输入、画布留白、透明度、特写和方案切换。图像边缘指标用于发现退化，不能单独证明写实程度。
 
 ## 编译与发布
 
@@ -58,16 +75,19 @@ npm run preview
 
 运行 `npm run doctor -- --workbench` 核对配套路径。此命令只检查文件是否存在，不读取密钥、不启动服务。三语视频与轨迹保存在 `output/口型网格实验/<示例 ID>/`，ID 见 [references.ts](../src/web/references.ts)。缺少人物或动作缓存时，启动服务会尝试从工作区内的原始素材生成。`npm run test:workbench` 一次执行以下工作台检查和布局回归。
 
+`npm run workbench` 和 `./start.ps1` 都会先构建前端，再在仓库根目录运行 `python -m backend`。直接用 Python 启动时，请先执行 `npm run build:web`，并自行设置所需环境变量。离线命令也从仓库根目录以 `python -m backend.tools.<模块名>` 运行，避免依赖当前脚本目录或手动修改 `PYTHONPATH`。工作台地址为 http://127.0.0.1:18779/ 。打开另一终端运行 `npm run test:lab`，检查三语画面、例音、牙齿与连续跟踪。`node tests/verify.ts --layout` 另外覆盖移动端和宽屏工作台。`node scripts/realtime.ts` 测量播放性能，显式添加 `--speech` 会请求外部语音服务并可能计费。用 `--lang=zh-CN`、`--lang=yue-HK` 或 `--lang=en-US` 选择测试短句。请分别记录收到首个 PCM 包、浏览器安排播放以及预览首次开口的时间。安排播放时间不包含实际扬声器的输出延迟。
 
-`npm run workbench` 会先检查编译结果，再运行本机服务。工作台地址为 http://127.0.0.1:18779/ 。打开另一终端运行 `npm run test:lab`，检查三语画面、例音、牙齿与连续跟踪。`node tests/verify.ts --layout` 另外覆盖移动端和宽屏工作台。`node scripts/realtime.ts` 测量播放性能，显式添加 `--speech` 会请求外部语音服务并可能计费。用 `--lang=zh-CN`、`--lang=yue-HK` 或 `--lang=en-US` 选择测试短句。请分别记录收到首个 PCM 包、浏览器安排播放以及预览首次开口的时间。安排播放时间不包含实际扬声器的输出延迟。
+工作台的「音频驱动」允许在当前浏览器保存个人 MiniMax API Key。浏览器用 AES-GCM 加密后将密文、不可导出的密钥和遮罩存入当前站点的 IndexedDB。页面只展示首尾各四位，过短的值全部隐藏。点击「清除」后，后续试读会恢复使用服务端配置。保存本身不会调用语音服务，也不验证额度。
 
-语音密钥仅由本地进程读取。测试素材、运行日志、模型权重以及服务生成的数据保留在实验工作区。对比截图或性能时固定浏览器、画布分辨率、人物、轨迹、起止时间和画质，并区分软件渲染与显卡实测。
+只有实时试读和整句合成会把已保存的 Key 通过 `Authorization: Bearer …` 发给本地服务。请求凭据优先于服务端配置，仅供本次调用使用。同源脚本仍可使用浏览器保存的凭据，请只在可信的本地工作台中保存。产品接入应由业务服务管理密钥。
+
+测试素材、运行日志、模型权重以及服务生成的数据保留在实验工作区。对比截图或性能时固定浏览器、画布分辨率、人物、轨迹、起止时间和合成方案，并区分软件渲染与显卡实测。
 
 ### 语音和参考视频的离线验证
 
-在能运行本地工作台的 Python 环境里执行 `python -m unittest discover -s tests/python -v`。测试使用临时文件和内存音频，覆盖拟合缓存失效、流式分包、末帧补齐、连接清理和发音失败。`node tests/verify-stream.ts` 在已启动的工作台中拦截试读请求，检查三语切换、音画时钟、错序恢复和手动停止。
+在能运行本地工作台的 Python 环境里执行 `python -m unittest discover -s tests/python -v`。测试使用临时文件和内存音频，覆盖拟合缓存失效、流式分包、末帧补齐、连接清理和发音失败。`node tests/verify-stream.ts` 在已启动的工作台中拦截试读请求，检查驱动切换、三语试读、音画时钟、错序恢复和手动停止。`node tests/verify-settings.ts` 在独立浏览器环境使用模拟凭据检查本地保存、清除、请求头、三张卡片的指标和分语言教材。工作台默认打开「视频参考」。切换到「音频驱动」后视频暂停，整句合成可以用共用时间轴回放。离开该标签会停止实时试读，未完成的合成结果不会抢回播放。
 
-`python scripts/reference_metrics.py <素材目录> [更多目录] --output metrics.json` 会依次读取每个素材目录内的 `clip.mp4` 与 `track.json`，核对帧数并输出头姿、按静止嘴宽归一化的开口和嘴角高度。上、下亮带是基于亮度和色度的估计值，会受到背光、口红、压缩和牙齿遮挡的影响。分析正面样片时单独筛选 `abs(yaw) <= 12` 的帧，并检查开口像素数。缺少观测的帧不能按零露齿量处理。
+`python -m backend.tools.reference_metrics <素材目录> [更多目录] --output metrics.json` 会依次读取每个素材目录内的 `clip.mp4` 与 `track.json`，核对帧数并输出头姿、按静止嘴宽归一化的开口和嘴角高度。上、下亮带是基于亮度和色度的估计值，会受到背光、口红、压缩和牙齿遮挡的影响。分析正面样片时单独筛选 `abs(yaw) <= 12` 的帧，并检查开口像素数。缺少观测的帧不能按零露齿量处理。
 
 流式驱动保留 2 秒历史和 240 毫秒前瞻。每 20 毫秒输出一帧，双相推理始终以 40 毫秒为一个周期。服务端仅缓存不可变的拟合参数，每个请求独立生成发音引导并跟踪对齐进度。浏览器用单声道 PCM16 的样本编号定位帧，遇到网络缓冲中断时保持对应的口型。
 
@@ -79,7 +99,7 @@ npm run preview
 
 ### 声学拟合与时间轴
 
-`python scripts/evaluate_speech.py <参考目录> [更多目录] --output folds.json` 比较旧版与当前的声学拟合。每个目录提供 `track.json`、`audio.pcm` 和 `clip.mp4`。原始采样长度与跟踪时长相差超过 64 毫秒时，服务尝试用 FFmpeg 根据音频时间戳修正累计偏差。只有时长更接近视频才采用新样本。拟合按时间采样当前特征和前 40 毫秒的特征，连同逐通道乘积预测嘴部坐标。已有的 `speech-fit.npz` 会保留，新参数存入 `speech-fit-v2.npz`。
+`python -m backend.tools.evaluate_speech <参考目录> [更多目录] --output folds.json` 比较旧版与当前的声学拟合。每个目录提供 `track.json`、`audio.pcm` 和 `clip.mp4`。原始采样长度与跟踪时长相差超过 64 毫秒时，服务尝试用 FFmpeg 根据音频时间戳修正累计偏差。只有时长更接近视频才采用新样本。拟合按时间采样当前特征和前 40 毫秒的特征，连同逐通道乘积预测嘴部坐标。已有的 `speech-fit.npz` 会保留，新参数存入 `speech-fit-v2.npz`。
 
 每段划分为五个连续时间区间。每轮保留一个区间作验证，训练时再排除相邻 240 毫秒的样本。数据标准化和回归权重都只在该轮训练段拟合。编码器固定，整条录音共享时钟。开口和嘴宽的平均绝对误差以静止嘴宽为单位。该测试用来比较同段录音内的动作预测，不能衡量跨人物泛化、牙齿观感或真实感。
 
@@ -89,4 +109,4 @@ npm run preview
 - [《跟我說廣東話》附录一](https://hkupress.hku.hk/talk_to_me_in_cantonese)公开的练习分组用于区分长短韵母、鼻尾和入声尾。`-p` 收唇，`-t/-k` 分别改变舌尖与舌后部动作。入声尾的时间从前面的元音中分配。
 - [Oral Communication for Non-Native Speakers of English 第二版](https://s3.amazonaws.com/files.commons.gc.cuny.edu/wp-content/blogs.dir/39475/files/2026/04/Oral-Communication-for-Non-Native-Speakers-of-English-2nd-Edition-1742218240-3.pdf#page=71)用于区分英语的齿间音、唇齿音和双唇音。`/θ ð/` 在齿间形成舌尖动作，`/f v/` 提前建立下唇与上齿的接触。
 
-教材指导发音部位和动作顺序。动画的时长、开口和露齿幅度来自录音、三语示例和渲染测试的联合调整。`scripts/reference_metrics.py` 的明亮低饱和度区域仅用于估计牙齿可见度，受光线、视角和分辨率影响。正面数据按偏航角绝对值不超过 12° 统计。当前粤语样片为偏侧视角，不用它推断正脸的露齿比例。
+教材指导发音部位和动作顺序。动画的时长、开口和露齿幅度来自录音、三语示例和渲染测试的联合调整。`backend/tools/reference_metrics.py` 的明亮低饱和度区域仅用于估计牙齿可见度，受光线、视角和分辨率影响。正面数据按偏航角绝对值不超过 12° 统计。当前粤语样片为偏侧视角，不用它推断正脸的露齿比例。
