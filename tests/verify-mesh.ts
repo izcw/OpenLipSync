@@ -70,23 +70,14 @@ import { chromium } from 'playwright-core';
       for (const [i, frame] of track.frames.entries()) {
         if (!frame) continue;
         ends = null;
-        rig.draw(
+        rig.draw({
           frame,
-          track.neutral,
-          profile,
-          false,
-          sample,
-          false,
-          false,
-          null,
-          true,
-          false,
-          null,
-          false,
-          false,
-          false,
-          true,
-        );
+          neutral: track.neutral,
+          samples: profile,
+          action: sample,
+          tongueGrid: false,
+          referenceVideo: true,
+        });
         if (!ends) throw Error('未读取到真实口裂遮罩 ' + i);
         const [a, b] = ends as number[][],
           dx = b[0] - a[0],

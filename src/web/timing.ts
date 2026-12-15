@@ -44,7 +44,12 @@ export function demoTiming(samples: Float32Array, guide: Demo, checked: boolean)
   const { rms, peak, crossings, first, last, begin, finish } = signal;
   const lastIndex = guide.lips.length - 1,
     step = guide.stepMs ?? 20;
-  const start = Math.max(0, first - 5),
+  const onset = guide.landmarks?.onset ?? '',
+    coda = guide.landmarks?.coda ?? '';
+  const labiodental = onset === 'f' || onset === 'v';
+  // A weak fricative can be quieter than the energy gate. Use the
+  // available lead-in without moving the recorded vowel downstream.
+  const start = Math.max(0, first - (labiodental ? 9 : 5)),
     end = Math.min(rms.length - 1, last + 7);
   const knots = [[start, 0]];
   const add = (at: number, pose: number) => {
@@ -52,11 +57,10 @@ export function demoTiming(samples: Float32Array, guide: Demo, checked: boolean)
     if (at > x && at < end && pose > y && pose < lastIndex) knots.push([at, pose]);
   };
   const vowel = guide.landmarks?.vowels;
-  const onset = guide.landmarks?.onset ?? '',
-    coda = guide.landmarks?.coda ?? '';
   const source = (ms: number) => ms / step - 0.5;
   const linear = (index: number) => start + ((end - start) * index) / lastIndex;
-  let release = -1,
+  let rise = 5.5,
+    release = -1,
     cutoff = -1;
   if (lastIndex > 0 && vowel?.length && begin >= 0 && finish - begin >= 3) {
     const attack = source(vowel[0][0]);
@@ -65,7 +69,23 @@ export function demoTiming(samples: Float32Array, guide: Demo, checked: boolean)
     // duration estimate for them rather than collapsing their constriction.
     const voicedOnset = ['m', 'n', 'ŋ', 'l', 'j', 'w', 'ɹ', 'ʐ'].includes(onset);
     if (attack > 0) {
-      release = clamp(voicedOnset ? linear(attack) : begin - 1, start + 3.5, finish - 2);
+      const minHold = attack >= 2 && !voicedOnset ? 5 : 3.5;
+      release = clamp(voicedOnset ? linear(attack) : begin - 1, start + minHold, finish - 2);
+      if (attack >= 2 && !voicedOnset) {
+        const duration = release - start;
+        // On a clipped recording, reach the constriction before fading
+        // into the vowel. Keep an exact labiodental contact knot even
+        // when the compressed 20 ms guide falls between 10 ms samples.
+        rise = clamp(duration * 0.37, 1.5, 5.5);
+        if (labiodental && duration >= 3) {
+          let peak = 0;
+          for (let i = 1; i < Math.min(attack, guide.lips.length); i++)
+            if (guide.lips[i][3] > guide.lips[peak][3]) peak = i;
+          const touch = Math.round(start + duration * 0.54);
+          add(touch, peak);
+          rise = Math.min(rise, touch - start);
+        }
+      }
       add(release, attack);
       if (!voicedOnset && tail - attack > 5) {
         // Keep the burst short even when the recorded vowel is sustained.
@@ -107,7 +127,7 @@ export function demoTiming(samples: Float32Array, guide: Demo, checked: boolean)
     const [from, a] = knots[next - 1],
       [to, b] = knots[next];
     const index = a + (b - a) * clamp((i - from) / (to - from), 0, 1);
-    const gain = smooth((i - start) / 5.5) * smooth((end - i) / 6);
+    const gain = smooth((i - start) / rise) * smooth((end - i) / 6);
     let level = 0;
     for (let j = -3; j <= 3; j++) level += (rms[i + j] ?? 0) * (4 - Math.abs(j));
     const voiced = begin >= 0 && i >= begin - 2 && i <= finish + 2;
@@ -130,18 +150,20 @@ export function alignDemo(samples: Float32Array, guide: Demo, checked: boolean) 
     });
   // Anticipate rounding and tongue placements without pulling jaw release
   // across a closure. A final unreleased stop has no following vowel.
+  const tongueGuide = remap(guide.tongue, [0.08, 0.12, 0.13, 0.1]);
   const lead = (poses: number[][], channels: number[]) =>
     poses.map((row, i) =>
       row.map((value, k) => {
         if (!channels.includes(k) || i <= start || i >= end - 4 || rows[i].closure > 0) return value;
         const next = poses[i + 2][k],
           future = poses[i + 4][k];
-        const weight = Math.min(1, Math.abs(future - value) * 6);
+        const hold = poses === tongueGuide && i < timing.release && value > 0.68;
+        const weight = Math.min(1, Math.abs(future - value) * 6) * (hold ? 0.24 : 1);
         return value + weight * (0.24 * (next - value) + 0.12 * (future - value));
       }),
     );
   const lips = lead(remap(guide.lips, [0, 1, 0, 0]), [1, 2]);
-  const tongue = lead(remap(guide.tongue, [0.08, 0.12, 0.13, 0.1]), [0, 1, 2]);
+  const tongue = lead(tongueGuide, [0, 1, 2]);
   const coda = guide.landmarks?.coda;
   if (checked)
     rows.forEach(({ closure, gain }, i) => {

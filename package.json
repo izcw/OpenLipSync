@@ -5,7 +5,7 @@
   "exports": {
     ".": {
       "types": "./dist/web/openlipsync.d.ts",
-      "import": "./dist/web/openlipsync.js"
+      "import": "./dist/sdk/openlipsync.js"
     },
     "./react": {
       "types": "./dist/bindings/react.d.ts",
@@ -18,21 +18,22 @@
   },
   "scripts": {
     "dev": "npm run build:web && npm run assets && vite examples --host 127.0.0.1",
-    "watch": "tsc -p tsconfig.build.json --watch",
+    "watch": "tsc -b tsconfig.build.json tsconfig.cli.json --watch",
     "workbench": "pwsh -NoProfile -File ./start.ps1",
-    "build:web": "tsc -p tsconfig.build.json && node scripts/static.mts",
+    "build:web": "tsc -b tsconfig.build.json tsconfig.cli.json --stopBuildOnErrors && node scripts/static.mts",
     "build": "npm run build:web && npm run assets && vite build examples",
-    "preview": "vite preview --host 127.0.0.1 --outDir dist/web --port 8080 --strictPort",
+    "preview": "vite preview --config scripts/preview.mts",
     "assets": "node scripts/assets.mts examples/public/openlipsync",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.tools.json && tsc -p tsconfig.tests.json",
     "lint": "eslint src examples scripts tests eslint.config.mts",
     "format": "prettier --write src examples scripts tests eslint.config.mts \"*.json\"",
     "format:check": "prettier --check src examples scripts tests eslint.config.mts \"*.json\"",
     "check": "npm run format:check && npm run lint && npm test",
-    "test": "npm run typecheck && npm run test:unit && npm run build && npm run test:sdk && npm run test:frameworks",
+    "test": "npm run typecheck && npm run test:unit && npm run build && npm run test:sdk && npm run test:frameworks && npm run test:package",
     "test:unit": "node --test tests/unit/*.test.ts",
     "test:sdk": "node tests/verify-sdk.ts",
     "test:frameworks": "node tests/verify-frameworks.ts",
+    "test:package": "node tests/verify-package.mts",
     "test:lab": "npm run test:quality && node tests/verify-stream.ts && npm run test:voices && node tests/verify-demo.ts && node tests/verify-incisors.ts && node tests/verify-long.ts && node tests/verify-mesh.ts && npm run test:playback",
     "test:playback": "node tests/verify-playback.ts",
     "test:quality": "node tests/verify-quality.ts",
@@ -73,22 +74,24 @@
     "node": ">=22.18.0"
   },
   "files": [
+    "dist/assets.mjs",
+    "dist/sdk/openlipsync.js",
+    "dist/sdk/default-avatar.js",
     "dist/bindings",
     "dist/web/openlipsync.js",
     "dist/web/openlipsync.d.ts",
-    "dist/web/speech.js",
-    "dist/web/speech.d.ts",
     "dist/web/profile.js",
-    "dist/web/profile.d.ts",
-    "dist/web/anatomy.js",
-    "dist/web/anatomy.d.ts",
+    "dist/web/default-avatar.js",
+    "dist/web/speech.js",
     "dist/web/render.js",
-    "dist/web/render.d.ts",
-    "dist/web/types.js",
-    "dist/web/types.d.ts",
-    "dist/web/dental",
-    "dist/web/materials",
+    "dist/web/anatomy.js",
     "dist/web/logo.svg",
-    "scripts/assets.mts"
-  ]
+    "dist/web/dental/tongue.glb",
+    "dist/web/dental/ATTRIBUTION.md",
+    "dist/web/materials/profile.json",
+    "dist/web/materials/ayang-front.png"
+  ],
+  "bin": {
+    "openlipsync-assets": "dist/assets.mjs"
+  }
 }

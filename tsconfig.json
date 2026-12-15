@@ -17,6 +17,7 @@
     "jsx": "react-jsx",
     "types": ["node"],
     "paths": {
+      "openlipsync-browser": ["./src/web/openlipsync.ts"],
       "openlipsync-browser/vue": ["./src/bindings/vue.ts"],
       "openlipsync-browser/react": ["./src/bindings/react.ts"]
     }

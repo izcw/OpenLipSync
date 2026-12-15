@@ -48,3 +48,29 @@ test('silent or too short a recording retains the original guide', () => {
   assert.equal(alignDemo(new Float32Array(2560), guide, false), null);
   assert.equal(alignDemo(new Float32Array(400).fill(0.2), guide, false), null);
 });
+
+test('a short /f/ or /v/ keeps its contact peak before vowel release', () => {
+  for (const onset of ['f', 'v']) {
+    for (const begin of [4, 14, 19]) {
+      const samples = new Float32Array(160 * 54);
+      for (let n = begin * 160; n < 160 * 44; n++) samples[n] = 0.4 * Math.sin(n / 13);
+      const clip = {
+        ...guide,
+        landmarks: { ...guide.landmarks, onset, coda: 'a' },
+        lips: guide.lips.map((row, i) => [
+          i < 4 ? 0.06 : row[0],
+          1,
+          0,
+          [0.28, 0.74, 0.85, 0.72, 0.26, 0.07][i] ?? 0,
+        ]),
+      };
+      const motion = alignDemo(samples, clip, false)!;
+      const values = motion.lips.map((x) => x[3]);
+      assert.equal(values[0], 0);
+      assert.equal(values.at(-1), 0);
+      assert.equal(Math.max(...values), 0.85);
+      assert.ok(values.indexOf(0.85) < begin);
+      assert.ok(motion.lips[begin + 6][0] > 0.18);
+    }
+  }
+});

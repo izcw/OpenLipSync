@@ -10,6 +10,8 @@ createApp({
       h('h2', 'Vue 3'),
       show.value &&
         h(OpenLipSync, {
+          // Exercise the optional separately hosted SDK. React uses the default package.
+          sdkUrl: '/openlipsync/openlipsync.js',
           input: { pose: { gap: gap.value } },
           quality: quality.value,
           onError: console.error,

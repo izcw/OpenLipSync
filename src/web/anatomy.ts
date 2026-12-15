@@ -483,8 +483,8 @@ export const restingBite = {
 export function fitTongue(x: number, y: number, z: number) {
   return [0.62 * x, 0.038 + (-0.52 - y) * 0.38, 0.253 + (0.8201 - z) * 0.62];
 }
-async function loadTongue(asset: string) {
-  const response = await fetch(new URL('./dental/' + asset, import.meta.url));
+async function loadTongue() {
+  const response = await fetch(new URL('./dental/tongue.glb', import.meta.url));
   if (!response.ok) throw Error('舌体模型加载失败。');
   const bytes = await response.arrayBuffer(),
     data = new DataView(bytes);
@@ -684,9 +684,33 @@ async function loadTongue(asset: string) {
       }
   }
 }
-await loadTongue('tongue.glb');
-export const oralVertices = vertices.length / 11;
-if (oralVertices > 65536) throw Error('口腔网格超出 16 位索引范围。');
+export let oralVertices = 0;
+let pendingModel: Promise<void> | undefined;
+let crownCoords: Uint8Array<ArrayBuffer> | undefined;
+
+/** Share one load per page. A failed fetch or parse must allow a clean retry. */
+export function loadOralModel(): Promise<void> {
+  if (!pendingModel) {
+    const oldVertices = vertices.length;
+    const oldFaces = faces.length;
+    pendingModel = loadTongue()
+      .then(() => {
+        if (vertices.length / 11 > 65536) throw Error('口腔网格超出 16 位索引范围。');
+        // All attributes must span the same vertex count, including tongue
+        // vertices, even though the extra attributes only shade enamel.
+        crownCoords = crownAttributes(vertices.length / 11);
+        oralVertices = vertices.length / 11;
+      })
+      .catch((error: unknown) => {
+        vertices.length = oldVertices;
+        faces.length = oldFaces;
+        tongueEdges.length = tonguePoints.length = 0;
+        pendingModel = undefined;
+        throw error;
+      });
+  }
+  return pendingModel;
+}
 
 // Coordinates are in mouth widths. Solve in both maxillary and mandibular
 // space; the lower floor and dental arch rotate about the jaw hinge.
@@ -791,24 +815,29 @@ export const tongueMotionGLSL = `
   }`;
 
 // Compact normalized attributes: root-to-edge, shoulder distance, tooth class.
-const crownCoords = new Uint8Array(oralVertices * 3);
-for (const { start, cols, rows, index } of crowns) {
-  for (let j = 0; j <= rows; j++)
-    for (let i = 0; i <= cols; i++) {
-      const k = 3 * (start + j * (cols + 1) + i);
-      crownCoords[k] = Math.round((255 * j) / rows);
-      crownCoords[k + 1] = Math.round(255 * Math.abs(Math.cos((2 * Math.PI * i) / cols)));
-      crownCoords[k + 2] = Math.min(index, 3) * 85;
-    }
+function crownAttributes(count: number) {
+  const coords = new Uint8Array(count * 3);
+  for (const { start, cols, rows, index } of crowns) {
+    for (let j = 0; j <= rows; j++)
+      for (let i = 0; i <= cols; i++) {
+        const k = 3 * (start + j * (cols + 1) + i);
+        coords[k] = Math.round((255 * j) / rows);
+        coords[k + 1] = Math.round(255 * Math.abs(Math.cos((2 * Math.PI * i) / cols)));
+        coords[k + 2] = Math.min(index, 3) * 85;
+      }
+  }
+
+  return coords;
 }
 
 export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
+  if (!crownCoords || crownCoords.length !== oralVertices * 3) throw Error('口腔模型尚未就绪。');
   const program = gl.createProgram();
   const sources: [number, string][] = [
     [
       gl.VERTEX_SHADER,
       `attribute vec3 position,normal,pigment,crown;
-    attribute vec2 joint; uniform mat4 projection; uniform float opening,lipAperture,fine; uniform vec4 tongue; uniform vec2 enamelGain,archCurve; uniform vec4 upperSample,lowerSample;
+    attribute vec2 joint; uniform mat4 projection; uniform float opening,lipAperture,fine; uniform vec4 tongue; uniform vec2 enamelGain,archCurve; uniform vec4 upperSample,lowerSample,lipLight;
     varying vec3 shade;varying mediump vec3 cheekCoord;varying mediump float section;uniform float sectionSide,inspection,showAnatomy; ${tongueMotionGLSL}
     void main(){vec3 p=position;
       // Recess lateral upper incisors slightly without moving the bite anchor.
@@ -850,7 +879,8 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
       float ambient=mix(clamp(1.-.55*p.z,.48,1.),.94,inspection);
       // The lips occlude frontal light first at closure and the lower arch
       // sits in the lower lip's shadow. Keep the dissection evenly lit.
-      float apertureLight=mix(.17,.86,smoothstep(.02,.17,lipAperture));
+      float apertureLight=mix(.22,.79,smoothstep(.012,.148,lipAperture))
+                         +.069*smoothstep(.12,.25,lipAperture);
       ambient*=mix(apertureLight*(1.-(.16+.29*smoothstep(.09,.34,abs(position.x)))*enamel*joint.x),1.,inspection);
       // Buccal enamel receives progressively less light behind the canines.
       float posterior=smoothstep(.18,.49,position.z)*smoothstep(.18,.37,abs(position.x));
@@ -892,11 +922,14 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
           shade=mix(shade,diffuseShade,.72);
           shade=mix(shade,ivory,soft*(.09+.14*face+.09*shoulder));
           // Thin enamel admits some of the darker mouth colour at the edge.
-          shade*=1.-tip*vec3(.14,.11,.075)-.055*shoulder;
+          // The cutting edge and contacts transmit a little of the dark cavity.
+          float edge=tip*(.78+.22*shoulder);
+          shade*=1.-edge*vec3(.145,.112,.072)-.048*shoulder;
+          shade+=vec3(.019,.006,.001)*body*(1.-tip)*reach;
           // Lower lip and corners shelter the arch, especially on small vowels.
           float sideShadow=smoothstep(.06,.34,abs(p.x));
           float shelter=.08+.14*(1.-smoothstep(.06,.27,lipAperture));
-          shade*=1.-shelter*lower-.035*canine-sideShadow*(.09+.17*lower);
+          shade*=1.-shelter*lower-.037*canine-sideShadow*(.10+.14*lower);
           shade+=vec3(.027,.009,.004)*lower*reach;
           float spec=pow(max(dot(n,normalize(vec3(-.20,-.28,-1.))),0.),10.);
           shade+=soft*.11*spec*(1.-tip)*(1.-shade);
@@ -912,7 +945,36 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
         }else{
           // Warm secondary light on the tongue tip, fading into the throat.
           shade*=.76+.24*reach;
-          shade+=reach*vec3(.085,.033,.030)*wrap;
+          shade+=reach*vec3(.077,.034,.030)*wrap;
+          if(joint.y==1.){
+            // Soft reflection on either side of the midline of the tongue.
+            float wet=exp(-92.*pow(abs(abs(p.x)-.108),2.));
+            shade+=vec3(.034,.024,.022)*wet*reach*wrap;
+          }
+        }
+      }
+      // Actor-local lip heights and the portrait's own colour gradient.
+      // No environment is applied to the cutaway, grid or basic preset.
+      if(lipLight.y>lipLight.x){
+        float side=clamp(p.x*4.,-1.,1.);
+        float warmth=lipLight.w;
+        shade*=vec3(1.+warmth,1.,1.-warmth)*(1.+lipLight.z*side);
+        if(enamel>.5){
+          // Estimate the lip shadow on each arch, not the gap between teeth.
+          float distanceToLip=mix(p.y-lipLight.x,lipLight.y-p.y,joint.x);
+          float arch=abs(p.x);
+          float softness=.037+.032*smoothstep(.08,.27,lipAperture);
+          float occlusion=1.-smoothstep(-.009,softness,distanceToLip);
+          float corner=smoothstep(.105,.38,arch);
+          float strength=mix(.11,.20,fine);
+          shade*=1.-occlusion*strength-.12*corner;
+          shade+=vec3(.034,.013,.008)*occlusion*(1.-.45*corner);
+          if(fine>.5){
+            float tip=smoothstep(.73,.96,crown.x);
+            float bodyLight=1.-.35*corner-.19*joint.x;
+            float glint=pow(max(dot(n,normalize(vec3(lipLight.z*2.8,-.24,-1.))),0.),16.);
+            shade+=.091*bodyLight*glint*(1.-tip)*(1.-occlusion)*(1.-shade);
+          }
         }
       }
     }`,
@@ -956,6 +1018,7 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
       'projection',
       'opening',
       'lipAperture',
+      'lipLight',
       'tongue',
       'opacity',
       'wire',
@@ -994,6 +1057,7 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
     lipAperture = open,
     fine = false,
     dental: DentalProfile | null = null,
+    environment: { upper: number; lower: number; lateral: number; warmth: number } | null = null,
   ) => {
     const first = 0;
     const origin = project([0, 0, 0]);
@@ -1019,6 +1083,15 @@ export function oralRenderer(gl: WebGLRenderingContext, frontFill = false) {
     gl.uniform1f(uniforms.sectionSide, sectioned ? (mat[2] <= 0 ? 1 : -1) : 0);
     gl.uniform1f(uniforms.inspection, Number(cutaway));
     gl.uniform1f(uniforms.fine, Number(fine));
+    if (environment)
+      gl.uniform4f(
+        uniforms.lipLight,
+        environment.upper,
+        environment.lower,
+        environment.lateral,
+        environment.warmth,
+      );
+    else gl.uniform4f(uniforms.lipLight, 0, 0, 0, 0);
     if (fine) {
       const upper = dental?.[0],
         lower = dental?.[1];

@@ -31,15 +31,15 @@ npm run preview
 
 打开[独立示例](http://127.0.0.1:8080/embed.html)，拖动滑块控制开口，点击「复位」恢复闭口。示例使用内置人物，无需语音密钥。源代码位于 [src/web](src/web)，浏览器运行文件和声明由同一次构建生成到 `dist/web/`。开发和测试命令见[工程指南](docs/engineering.md)。
 
-### 2. 准备运行文件
+### 2. 安装 TypeScript SDK
 
-假设业务项目和 OpenLipSync 在同一父目录，业务项目将 `public/` 发布到站点根目录。完成前一步的构建后，在**业务项目根目录**执行以下命令。
+在 OpenLipSync 仓库根目录执行 `npm pack`，会生成 `openlipsync-browser-1.0.0.tgz`。假设业务项目与本仓库在同一父目录，在**业务项目根目录**安装这个本地包。
 
 ```sh
-node ../OpenLipSync/scripts/assets.mts public/openlipsync
+npm install ../OpenLipSync/openlipsync-browser-1.0.0.tgz
 ```
 
-脚本会复制渲染模块、舌体模型和默认人物。升级时重新复制，保留子目录和素材署名。通过 HTTP(S) 访问，确认 `/openlipsync/openlipsync.js` 返回 JavaScript，`/openlipsync/materials/profile.json` 返回 JSON。若部署在子路径下，同步修改下文的导入路径和配置中的资源地址。
+应用可以直接从 `openlipsync-browser` 导入接口和类型。包内包含默认人物和舌体模型。自定义人物、音频和轨迹仍由应用提供。需要将渲染文件部署到独立静态目录时，参见[静态部署](docs/integration.md#部署与生命周期)。
 
 ### 3. 按 API v1 准备输入
 
@@ -47,9 +47,9 @@ node ../OpenLipSync/scripts/assets.mts public/openlipsync
 | --- | --- |
 | 人物 | 每个实例使用独立的空 Canvas。省略 `profile` 时使用内置阿央，自定义人物传入 `profile.json` 地址。 |
 | 实时口型 `pose` | 每帧传完整参数。`gap` 为内唇间距与基准嘴宽之比，范围 0–0.55。`spread` 为宽度倍率，范围 0.65–1.4，默认 1。 |
-| 预生成轨迹 `track` | `times` 是递增的毫秒时间数组，与 `frames` 等长。`neutral` 和每帧的 `p` 各含 40 个局部三维点，先外唇后内唇。建议直接使用跟踪服务的输出。 |
+| 预生成轨迹 `track` | `times` 是按时间排列的毫秒时间数组，与 `frames` 等长。`neutral` 和每帧的 `p` 各含 40 个局部三维点，先外唇后内唇。使用 `loadTrack(url)` 加载文件，或用 `parseTrack(value)` 校验已解码的整段 JSON。 |
 | 驱动时间 `timeMs` | 取实际播放位置，单位为毫秒。语音使用 `source: 'speech'` 插值，参考视频使用 `source: 'video'` 采样。 |
-| 画质 `quality` | `basic` 基础、`balanced` 融合（默认）、`detail` 精细。精细档增强唇纹、唇缘融合和牙齿反光，按开口大小调整口腔光照，多图时还会校正混合权重。可调用 `player.setQuality('detail')`，下一次绘制生效。 |
+| 画质 `quality` | `basic` 基础、`balanced` 融合（默认）、`detail` 精细。基础档保留原唇纹理，融合档混合口型素材并匹配人物光线，精细档进一步计算牙面反光、唇缘遮挡和舌面光泽。可调用 `player.setQuality('detail')`，下一次绘制生效。 |
 
 每次绘制从 `pose` 和 `track` 中选一种。SDK 不直接解析文本或音频，接入现有语音服务时，需要上游同时提供匹配的口型轨迹或实时参数。详见[参数范围与轨迹格式](docs/integration.md)和 [TypeScript 类型](src/web/openlipsync.ts)。
 
@@ -60,7 +60,6 @@ node ../OpenLipSync/scripts/assets.mts public/openlipsync
 ```json
 {
   "apiVersion": 1,
-  "profile": "/openlipsync/materials/profile.json",
   "quality": "balanced",
   "audio": "/demo/speech.mp3",
   "track": "/demo/track.json"
@@ -69,7 +68,7 @@ node ../OpenLipSync/scripts/assets.mts public/openlipsync
 
 | 文件 | 生成方式与用途 |
 | --- | --- |
-| `avatar.json` | 业务侧手写。换人物时改 `profile`，换台词时成对更换 `audio` 和 `track`。 |
+| `avatar.json` | 业务侧手写。上例使用内置人物，替换时添加 `"profile": "/people/one/profile.json"`，换台词时成对更换 `audio` 和 `track`。 |
 | `profile.json` | 人物校准工具生成的非空数组。每项包含相对图片路径 `file`、40 个三维唇点 `p`、9 个旋转矩阵数值 `r` 和正数 `scale`。保留其他校准字段及图片目录结构。 |
 | `track.json` | 语音或视频跟踪服务生成。`frames[i]` 对应 `times[i]`，有效帧包含 `p`、`r`、二维原点 `origin` 和 `scale`。人物视频的头姿轨迹和台词的发音轨迹分别保存。 |
 
@@ -77,30 +76,29 @@ node ../OpenLipSync/scripts/assets.mts public/openlipsync
 
 准备同一次合成生成的 `speech.mp3` 和 `track.json`，放入 `public/demo/`。已有配套服务时，可通过 [POST /api/speech](docs/integration.md#assets) 获取 ID，再从 `/data/{id}/` 取这两个文件。静态示例不包含语音服务。
 
-将上一步导出的 `public/openlipsync/openlipsync.d.ts` 复制到业务项目的 `src/openlipsync.d.ts`。下例保存为 `src/avatar.ts`，类型导入会在编译时移除，运行时仍从静态目录加载同一份 SDK。使用支持 ES 模块的构建配置。
+在支持 ES 模块的业务项目中新建 `src/avatar.ts`。脚本读取配置，校验轨迹，用音频时间驱动口型，并在打断和卸载时清理播放状态。
 
 ```ts
-import type { Quality, Track, Player } from './openlipsync'
+import type { Quality, Track, Player } from 'openlipsync-browser'
+import { apiVersion, loadTrack, createOpenLipSync } from 'openlipsync-browser'
 
 interface AvatarConfig {
   apiVersion: 1
-  profile: string
+  profile?: string
   quality: Quality
   audio: string
   track: string
 }
 
 export async function mountAvatar(container: HTMLElement) {
-  const url = '/openlipsync/openlipsync.js'
-  const sdk: typeof import('./openlipsync') = await import(/* @vite-ignore */ url)
   const res = await fetch('/avatar.json')
   if (!res.ok) throw Error('配置加载失败 HTTP ' + res.status)
   const cfg: AvatarConfig = await res.json()
-  if (cfg.apiVersion !== sdk.apiVersion) throw Error('SDK 版本不匹配')
-  const track: Track = await sdk.loadTrack(cfg.track)
+  if (cfg.apiVersion !== apiVersion) throw Error('SDK 版本不匹配')
+  const track: Track = await loadTrack(cfg.track)
   const canvas = document.createElement('canvas')
   canvas.style.width = 'min(100%, 420px)'
-  const player: Player = await sdk.createOpenLipSync({
+  const player: Player = await createOpenLipSync({
     canvas, profile: cfg.profile, quality: cfg.quality
   })
   const audio = new Audio(cfg.audio)
@@ -159,9 +157,12 @@ export async function mountAvatar(container: HTMLElement) {
 ```ts
 import { mountAvatar } from './avatar'
 
-const avatar = await mountAvatar(document.body)
-// 用户打断对话时调用 avatar.interrupt()
-// 页面卸载时调用 avatar.dispose()
+mountAvatar(document.body).then(avatar => {
+  // 用户打断对话时可调用 avatar.interrupt()
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) avatar.dispose()
+  })
+}).catch(console.error)
 ```
 
 点击播放，拖动进度条检查口型是否跟随音频，点击「打断」确认音频归零、人物闭口。如果上游直接提供实时口型参数，在 `draw()` 中改用 `player.draw({ pose: { gap: 0.18, spread: 1, teeth: 0.08 } })`，将示例数值替换为当前帧参数，省去轨迹加载。

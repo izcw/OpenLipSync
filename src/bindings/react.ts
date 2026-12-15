@@ -1,11 +1,19 @@
 import { createElement, useEffect, useRef } from 'react';
 import { mount } from './session.js';
-import type { HTMLAttributes } from 'react';
+import type { HTMLAttributes, ReactElement } from 'react';
 import type { Props } from './props.js';
 export type * from './props.js';
 type ComponentProps = Props & Omit<HTMLAttributes<HTMLDivElement>, keyof Props | 'children'>;
 
-export function OpenLipSync({ profile, sdkUrl, input, quality, onReady, onError, ...attrs }: ComponentProps) {
+export function OpenLipSync({
+  profile,
+  sdkUrl,
+  input,
+  quality,
+  onReady,
+  onError,
+  ...attrs
+}: ComponentProps): ReactElement {
   const host = useRef<HTMLDivElement>(null),
     session = useRef<ReturnType<typeof mount> | null>(null),
     events = useRef<Pick<Props, 'onReady' | 'onError'>>({});

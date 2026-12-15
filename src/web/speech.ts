@@ -43,8 +43,11 @@ export function speechExposure(frame: RigFrame, neutral: number[][], gap: number
   const speed = clip(frame.apertureVelocity ?? 0, -1, 1);
   const upper =
     (0.327 - 0.091 * open + show + 0.019 * narrow + 0.035 * bite - 0.014 * speed) * (1 - 0.7 * round);
+  // Frontal examples expose the lower edge most reliably on medium
+  // openings. Keep it behind the lip on a purse or labiodental contact.
+  const midOpen = ease((gap - 0.105) / 0.085) * (1 - ease((gap - 0.24) / 0.115));
   const lower =
-    (0.204 - 0.067 * open + 0.45 * show + 0.015 * narrow + 0.03 * speed) *
+    (0.204 - 0.067 * open + 0.023 * midOpen + 0.45 * show + 0.015 * narrow + 0.03 * speed) *
     (1 - 0.83 * round) *
     (1 - 0.96 * bite);
   return {

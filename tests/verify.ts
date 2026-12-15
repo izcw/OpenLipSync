@@ -245,7 +245,12 @@ fs.mkdirSync(out, { recursive: true });
           c = canvases[1],
           gl = c.getContext('webgl')!;
         function pixels(tissue: number[][] | undefined) {
-          scene.draw({ ...rest, tissue }, rest.p, [rest], false, rest);
+          scene.draw({
+            frame: { ...rest, tissue },
+            neutral: rest.p,
+            samples: [rest],
+            action: rest,
+          });
           const data = new Uint8Array(c.width * c.height * 4);
           gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, data);
           return data;
@@ -376,23 +381,14 @@ fs.mkdirSync(out, { recursive: true });
             image.height = h;
             image.getContext('2d')!.drawImage(sample.image, 0, 0, w, h);
             const target = { ...sample, width: w, height: h, image };
-            scene.draw(
-              source.frames[25],
-              source.neutral,
-              [target],
-              false,
-              target,
-              false,
-              false,
-              null,
-              true,
-              false,
-              null,
-              false,
-              false,
-              false,
-              true,
-            );
+            scene.draw({
+              frame: source.frames[25],
+              neutral: source.neutral,
+              samples: [target],
+              action: target,
+              tongueGrid: false,
+              referenceVideo: true,
+            });
             const portraitGL = cs[1].getContext('webgl')!;
             if (cs[1].width !== w || cs[1].height !== h || portraitGL.getError() !== portraitGL.NO_ERROR)
               throw Error('人物合成原生像素检查失败 ' + w + '×' + h);
@@ -411,23 +407,15 @@ fs.mkdirSync(out, { recursive: true });
           // rotation must not move either the teeth or the specimen outline.
           const turned = [0.8, 0, 0.6, 0, 1, 0, -0.6, 0, 0.8];
           const poseView = (reference: number[], actor: number[]) => {
-            scene.draw(
-              { ...source.frames[25], r: reference },
-              source.neutral,
-              [sample],
-              true,
-              { ...sample, r: actor },
-              false,
-              false,
-              null,
-              true,
-              false,
-              null,
-              false,
-              false,
-              false,
-              true,
-            );
+            scene.draw({
+              frame: { ...source.frames[25], r: reference },
+              neutral: source.neutral,
+              samples: [sample],
+              follow: actor,
+              action: { ...sample, r: actor },
+              tongueGrid: false,
+              referenceVideo: true,
+            });
             return outline().px;
           };
           const original = poseView(sample.r, sample.r);
@@ -438,22 +426,15 @@ fs.mkdirSync(out, { recursive: true });
           let initial: ReturnType<typeof outline> | undefined,
             changedInterior = false;
           for (const [i, lips] of example.lips.entries()) {
-            scene.draw(
-              source.frames[0],
-              source.neutral,
-              [sample],
-              false,
-              sample,
-              false,
-              false,
-              example.tongue[i],
-              true,
-              false,
-              lips,
-              false,
-              false,
-              false,
-            );
+            scene.draw({
+              frame: source.frames[0],
+              neutral: source.neutral,
+              samples: [sample],
+              action: sample,
+              inspectTongue: example.tongue[i],
+              inspectLips: lips,
+              tongueGrid: false,
+            });
             const current = outline();
             if (!initial) {
               initial = current;
@@ -475,7 +456,13 @@ fs.mkdirSync(out, { recursive: true });
             c.onpointerdown!(new PointerEvent('pointerdown', { clientX: 0, clientY: 0, pointerId: 1 }));
             c.onpointermove!(new PointerEvent('pointermove', { clientX: dx, clientY: dy }));
             c.onpointerup!(new PointerEvent('pointerup', {}));
-            scene.draw(source.frames[25], source.neutral, [sample], false, sample, true, false);
+            scene.draw({
+              frame: source.frames[25],
+              neutral: source.neutral,
+              samples: [sample],
+              action: sample,
+              cutaway: true,
+            });
             const program = gl.getParameter(gl.CURRENT_PROGRAM);
             return gl.getUniform(program, gl.getUniformLocation(program, 'projection')!);
           }
@@ -514,23 +501,14 @@ fs.mkdirSync(out, { recursive: true });
             c.onpointerdown!(new PointerEvent('pointerdown', { clientX: 0, clientY: 0, pointerId: 1 }));
             c.onpointermove!(new PointerEvent('pointermove', { clientX: dx, clientY: 0 }));
             c.onpointerup!(new PointerEvent('pointerup', {}));
-            scene.draw(
-              source.frames[25],
-              source.neutral,
-              [sample],
-              false,
-              sample,
-              false,
-              false,
-              null,
-              true,
-              false,
-              null,
-              false,
-              false,
-              false,
-              true,
-            );
+            scene.draw({
+              frame: source.frames[25],
+              neutral: source.neutral,
+              samples: [sample],
+              action: sample,
+              tongueGrid: false,
+              referenceVideo: true,
+            });
           }
           if (oralDraws.some((count) => !count.geometry)) throw Error('预览或人物合成缺少三维口腔');
           for (const [width, height] of [
@@ -551,7 +529,15 @@ fs.mkdirSync(out, { recursive: true });
                     }),
                   );
                   c.onpointerup!(new PointerEvent('pointerup', {}));
-                  scene.draw(source.frames[289], source.neutral, [sample], true, sample, anatomy, true);
+                  scene.draw({
+                    frame: source.frames[289],
+                    neutral: source.neutral,
+                    samples: [sample],
+                    follow: sample.r,
+                    action: sample,
+                    cutaway: anatomy,
+                    wire: true,
+                  });
                   const px = new Uint8Array(c.width * c.height * 4);
                   gl.readPixels(0, 0, c.width, c.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
                   let margin = Math.min(c.width, c.height),

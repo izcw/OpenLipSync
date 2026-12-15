@@ -6,7 +6,7 @@ import { tongueClearance } from './tongue-clearance.ts';
 (async () => {
   const server = process.argv[2]
     ? null
-    : await preview({ build: { outDir: 'dist/web' }, preview: { host: '127.0.0.1', port: 0 } });
+    : await preview({ configFile: 'scripts/preview.mts', preview: { port: 0 } });
   let browser;
   try {
     browser = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-swiftshader'] });
@@ -16,7 +16,14 @@ import { tongueClearance } from './tongue-clearance.ts';
     page.on('request', (r) => {
       if (/\/(api|data)\//.test(new URL(r.url()).pathname)) errors.push(r.url());
     });
-    await page.goto(new URL('embed.html', process.argv[2] || server!.resolvedUrls!.local[0]).href);
+    const home = process.argv[2]
+      ? new URL('embed.html', process.argv[2]).href
+      : server!.resolvedUrls!.local[0];
+    await page.goto(home);
+    if (server) {
+      assert.equal((await page.request.get(new URL('missing.json', home).href)).status(), 404);
+      assert.equal(await page.locator('#status').count(), 1);
+    }
     await page.waitForSelector('input:enabled');
     const result = await page.evaluate(async () => {
       const slider = document.querySelector<HTMLInputElement>('input')!;
@@ -29,11 +36,30 @@ import { tongueClearance } from './tongue-clearance.ts';
       const { apiVersion, createOpenLipSync, qualities } = await import('./openlipsync.js');
       const canvas = document.createElement('canvas');
       const player = await createOpenLipSync({ canvas });
+      // Probe the central wet line of the bundled 910x898 portrait.
+      // A moving lip mask alone must not count as a working oral mesh.
+      const gl = canvas.getContext('webgl')!;
+      const roi = new Uint8Array(72 * 64 * 4);
+      function enamelPixels() {
+        gl.readPixels(437, canvas.height - 674, 72, 64, gl.RGBA, gl.UNSIGNED_BYTE, roi);
+        let light = 0;
+        for (let i = 0; i < roi.length; i += 4) {
+          const r = roi[i],
+            g = roi[i + 1],
+            b = roi[i + 2];
+          if (r > 118 && b > 100 && r - g < 29 && r - b < 36) light++;
+        }
+        return light;
+      }
       for (const quality of qualities) {
         player.setQuality(quality);
+        player.draw();
+        const closed = enamelPixels();
+        player.draw({ pose: { gap: 0.26, teeth: 0.177 } });
+        if (enamelPixels() < closed + 120) throw Error(quality + ': missing visible enamel');
         player.draw({ pose: { gap: 0.15, purse: 0.04 } });
       }
-      const error = canvas.getContext('webgl')!.getError();
+      const error = gl.getError();
       let rejected = false,
         closed = false;
       try {
@@ -64,6 +90,36 @@ import { tongueClearance } from './tongue-clearance.ts';
     assert(scan.advanced > 0 && scan.closest > 0.004);
     assert(scan.closed > 0.22 && scan.sibilant > 0.22);
     assert.deepEqual(errors, []);
+    const retry = await browser.newPage();
+    await retry.route('**/retry.html', (r) =>
+      r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Model retry</title>' }),
+    );
+    let requests = 0;
+    await retry.route('**/dental/tongue.glb', (r) =>
+      ++requests === 1 ? r.fulfill({ body: 'truncated' }) : r.continue(),
+    );
+    await retry.goto(new URL('retry.html', page.url()).href);
+    const vertices = await retry.evaluate(async () => {
+      const { createOpenLipSync } = await import('./openlipsync.js');
+      const { topology } = await import('./render.js');
+      const start = () => createOpenLipSync({ canvas: document.createElement('canvas') });
+      const failed = await Promise.allSettled([start(), start()]);
+      if (failed.some((r) => r.status === 'fulfilled') || topology.oralVertices !== 0)
+        throw Error('A damaged model was accepted');
+      const players = await Promise.all([start(), start()]);
+      for (const player of players) {
+        if (!player.draw({ pose: { gap: 0.15 } })) throw Error('Missing frame after retry');
+        player.dispose();
+      }
+      return topology.oralVertices;
+    });
+    assert.equal(
+      vertices,
+      await page.evaluate(async () => (await import('./render.js')).topology.oralVertices),
+    );
+    assert(vertices > 0);
+    assert.equal(requests, 2);
+    await retry.close();
     console.log('OpenLipSync static SDK passed', result);
   } finally {
     await browser?.close();

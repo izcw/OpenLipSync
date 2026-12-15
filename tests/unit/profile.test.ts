@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Frame, Track } from '../../src/web/openlipsync.ts';
-import { lastFrame, sampleSpeech } from '../../src/web/profile.ts';
+import { lastFrame, sampleSpeech, decodeTrack } from '../../src/web/profile.ts';
 import { guideMovement, speechExposure } from '../../src/web/speech.ts';
 import { articulate } from '../../src/web/articulation.ts';
 
@@ -127,4 +127,71 @@ test('sampling is continuous between timestamps and damps alternating encoder ph
     assert(Math.abs(l.apertureVelocity! - r.apertureVelocity!) < 0.0002);
   }
   assert.deepEqual(track, before);
+});
+
+test('decoded JSON is checked once, retaining missing frames and duplicate times', () => {
+  const frame = sample(0.2);
+  frame.p = Array.from({ length: 40 }, (_, i) => [i * 0.01, 0, 0]);
+  const track: Track = { times: [0, 0, 20], frames: [null, frame, frame], neutral: frame.p };
+  assert.equal(decodeTrack(track), track);
+  for (const times of [
+    [0, 20, 19],
+    [NaN, 0, 20],
+    [-1, 0, 20],
+    [0, 1],
+  ]) {
+    assert.throws(() => decodeTrack({ ...track, times }), /track time/);
+  }
+  assert.throws(() => decodeTrack({ ...track, neutral: new Array(40) }), /neutral/);
+  for (const bad of [
+    { p: new Array(40) },
+    { origin: [0, Infinity] },
+    { tongue: [0, 1, 2] },
+    { scale: 0 },
+    { expression: [0, 1] },
+    { tissue: [[1, 2, 3]] },
+    { language: 'unknown' },
+    { guideGap: NaN },
+    { guideLips: [1, 2, 3] },
+  ]) {
+    assert.throws(
+      () => decodeTrack({ ...track, frames: [null, frame, { ...frame, ...bad }] }),
+      /frame at index 2/,
+    );
+  }
+});
+
+test('speech transitions cover hard gates without delaying small openings or breaking a seal', () => {
+  const pose = (gap: number) => {
+    const f = sample(gap);
+    f.p = Array.from({ length: 40 }, (_, i): [number, number, number] => [
+      i === 10 ? 1 : 0,
+      i === 35 ? gap : 0,
+      0,
+    ]);
+    return f;
+  };
+  const rest = pose(0);
+  const at = (gap: number, t: number) => {
+    const open = pose(gap);
+    const track: Track = {
+      neutral: rest.p,
+      times: Array.from({ length: 11 }, (_, i) => i * 20),
+      frames: [rest, ...Array<Frame>(9).fill(open), rest],
+    };
+    return sampleSpeech(track, lastFrame(track.times, t), t)!.speechEnvelope!;
+  };
+  for (const gap of [0.065, 0.15, 0.25]) {
+    assert.equal(at(gap, 0), 0);
+    assert.equal(at(gap, 100), 1);
+    assert.equal(at(gap, 200), 0);
+    for (let t = 1; t <= 100; t++) {
+      const a = at(gap, t);
+      assert(Math.abs(a - at(gap, 200 - t)) < 1e-9);
+      assert(a >= at(gap, t - 1) && a - at(gap, t - 1) <= 1 / 60 + 1e-9);
+    }
+  }
+  assert.equal(at(0.065, 60), 1);
+  assert(at(0.25, 60) < at(0.15, 60));
+  assert.equal(at(0.25, 82), 1);
 });

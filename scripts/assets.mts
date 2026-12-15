@@ -1,21 +1,17 @@
-import { copyFile, mkdir } from 'node:fs/promises';
+#!/usr/bin/env node
+import { copyFile, mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+
+// Both scripts/assets.mts in a checkout and dist/assets.mjs in a tarball
+// resolve the same package root. Do not require TS loading inside node_modules.
+const root = new URL('../', import.meta.url);
 const dest = process.argv[2];
 if (!dest) throw Error('Specify the public output directory');
-for (const file of [
-  'logo.svg',
-  'openlipsync.js',
-  'openlipsync.d.ts',
-  'profile.js',
-  'speech.js',
-  'render.js',
-  'anatomy.js',
-  'dental/tongue.glb',
-  'dental/ATTRIBUTION.md',
-  'materials/profile.json',
-  'materials/ayang-front.png',
-]) {
-  const path = join(dest, file);
+const { files }: { files: string[] } = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
+const prefix = 'dist/web/';
+for (const file of files) {
+  if (!file.startsWith(prefix)) continue;
+  const path = join(dest, file.slice(prefix.length));
   await mkdir(dirname(path), { recursive: true });
-  await copyFile(new URL('../dist/web/' + file, import.meta.url), path);
+  await copyFile(new URL(file, root), path);
 }

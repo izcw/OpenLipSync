@@ -6,7 +6,7 @@ function asError(value: unknown) {
 // One dedicated canvas per mount. A cancelled async load cannot replace a newer player.
 export function mount(
   host: HTMLElement,
-  { sdkUrl = '/openlipsync/openlipsync.js', profile }: Pick<Props, 'sdkUrl' | 'profile'>,
+  { sdkUrl, profile }: Pick<Props, 'sdkUrl' | 'profile'>,
   events: Callbacks,
 ) {
   let player: Player | undefined,
@@ -26,9 +26,9 @@ export function mount(
     }
   }
   async function init() {
-    const sdk: typeof import('../web/openlipsync.js') = await import(
-      /* @vite-ignore */ new URL(sdkUrl, document.baseURI).href
-    );
+    const sdk: typeof import('../web/openlipsync.js') = sdkUrl
+      ? await import(/* @vite-ignore */ new URL(sdkUrl, document.baseURI).href)
+      : await import('openlipsync-browser');
     if (closed) return;
     if (sdk.apiVersion !== 1) throw Error('Expected OpenLipSync API v1');
     const next = await sdk.createOpenLipSync({ canvas, profile });

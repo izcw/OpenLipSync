@@ -1,5 +1,75 @@
-import type { Frame, Track } from './openlipsync.js';
+import type { Frame, Point, Track } from './openlipsync.js';
 import type { MaterialSample } from './types.js';
+
+// JSON is untrusted at the boundary. Validate once, outside the render loop.
+export function vector(value: unknown, size: number): value is number[] {
+  if (!Array.isArray(value) || value.length !== size) return false;
+  for (let i = 0; i < size; i++) if (!Number.isFinite(value[i])) return false;
+  return true;
+}
+
+export function contour(value: unknown): value is Point[] {
+  if (!Array.isArray(value) || value.length !== 40) return false;
+  for (let i = 0; i < 40; i++) if (!vector(value[i], 3)) return false;
+  return true;
+}
+
+function calibrated(value: unknown): value is Frame {
+  if (!value || typeof value !== 'object') return false;
+  const f = value as Partial<Frame>;
+  return (
+    contour(f.p) &&
+    vector(f.r, 9) &&
+    vector(f.origin, 2) &&
+    typeof f.scale === 'number' &&
+    Number.isFinite(f.scale) &&
+    f.scale > 0
+  );
+}
+
+function validFrame(f: unknown): f is Frame {
+  if (!calibrated(f)) return false;
+  if (f.language !== undefined && !['zh-CN', 'yue-HK', 'en-US'].includes(f.language)) return false;
+  if (f.tongue !== undefined && !vector(f.tongue, 4)) return false;
+  if (f.expression !== undefined && !vector(f.expression, 10)) return false;
+  if (f.guideLips !== undefined && !vector(f.guideLips, 4)) return false;
+  if (f.dentalGuide !== undefined && !vector(f.dentalGuide, 4)) return false;
+  if (f.guideGap !== undefined && !Number.isFinite(f.guideGap)) return false;
+  if (
+    f.speechEnvelope !== undefined &&
+    (!Number.isFinite(f.speechEnvelope) || f.speechEnvelope < 0 || f.speechEnvelope > 1)
+  )
+    return false;
+  if (f.apertureVelocity !== undefined && !Number.isFinite(f.apertureVelocity)) return false;
+  if (f.atRest !== undefined && typeof f.atRest !== 'boolean') return false;
+  if (f.occluded !== undefined && typeof f.occluded !== 'boolean') return false;
+  if (
+    f.stableShare !== undefined &&
+    (!Number.isFinite(f.stableShare?.upper) || !Number.isFinite(f.stableShare?.confidence))
+  )
+    return false;
+  if (f.tissue !== undefined) {
+    if (!Array.isArray(f.tissue) || f.tissue.length !== 4) return false;
+    for (let i = 0; i < 4; i++) if (!vector(f.tissue[i], 3)) return false;
+  }
+  return true;
+}
+
+export function decodeTrack(value: unknown): Track {
+  if (!value || typeof value !== 'object') throw new TypeError('Invalid track');
+  const { times, frames, neutral } = value as Partial<Track>;
+  if (!Array.isArray(times) || !times.length || !Array.isArray(frames) || times.length !== frames.length)
+    throw new TypeError('Invalid track timeline');
+  if (!contour(neutral)) throw new TypeError('Invalid neutral contour');
+  for (let i = 0; i < times.length; i++) {
+    if (!Number.isFinite(times[i]) || times[i] < 0 || (i > 0 && times[i] < times[i - 1]))
+      throw new TypeError('Invalid track time at index ' + i);
+    if (frames[i] !== null && !validFrame(frames[i]))
+      throw new TypeError('Invalid track frame at index ' + i);
+  }
+  return value as Track;
+}
+
 export function lastFrame(times: readonly number[], t: number) {
   let lo = 0,
     hi = times.length;
@@ -11,18 +81,28 @@ export function lastFrame(times: readonly number[], t: number) {
   return Math.max(0, lo - 1);
 }
 
-export async function loadProfile(url: string | URL): Promise<MaterialSample[]> {
+export async function loadProfile(url: string | URL, builtinPhoto?: URL): Promise<MaterialSample[]> {
   const response = await fetch(url);
   if (!response.ok) throw Error('人物资料加载失败 HTTP ' + response.status);
   const data = await response.json();
   if (!Array.isArray(data) || !data.length) throw Error('人物素材为空');
   return Promise.all(
     data.map(async (sample: Omit<MaterialSample, 'image'>) => {
-      if (!sample.file || sample.p?.length !== 40 || sample.r?.length !== 9 || !(sample.scale > 0))
+      if (
+        !validFrame(sample) ||
+        typeof sample.file !== 'string' ||
+        !sample.file ||
+        !Number.isFinite(sample.width) ||
+        sample.width <= 0 ||
+        !Number.isFinite(sample.height) ||
+        sample.height <= 0
+      )
         throw Error('人物校准数据不完整');
       const image = new Image();
       image.crossOrigin = 'anonymous';
-      image.src = new URL(sample.file, response.url).href;
+      // Bundlers can inline the bundled JSON and rename its image. External
+      // profiles always resolve their files from the final response URL.
+      image.src = builtinPhoto?.href ?? new URL(sample.file, response.url).href;
       await image.decode();
       return { ...sample, image };
     }),
@@ -65,6 +145,19 @@ function aperture(frame: Frame, width: number) {
   return frame.p.length === 40 ? (frame.p[35][1] - frame.p[25][1]) / width : 0;
 }
 
+// A hard acoustic gate can join silence directly to a large vowel. Size
+// the ramp from the adjacent voiced sample, so every time in the release
+// uses the same duration. Narrow consonants keep their original timing.
+function sealDuration(boundary: Frame | null, neutral: Point[]) {
+  if (!boundary || neutral.length !== 40) return 60;
+  const a = neutral[0],
+    b = neutral[10];
+  const width = Math.max(0.001, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]));
+  const gap = aperture(boundary, width);
+  // Stay inside the 86 ms sampling window even on the widest vowels.
+  return 60 + 22 * Math.min(1, Math.max(0, (gap - 0.1) / 0.1));
+}
+
 export function sampleSpeech(track: Track, i: number, timeMs: number): Frame | null {
   const { times, frames, neutral } = track;
   const source = frames[i],
@@ -82,7 +175,7 @@ export function sampleSpeech(track: Track, i: number, timeMs: number): Frame | n
   const closed = sealed(source, neutral);
   let envelope = closed
       ? frac && next && !sealed(next, neutral)
-        ? Math.min(1, (timeMs - times[i]) / 60)
+        ? Math.min(1, (timeMs - times[i]) / sealDuration(next, neutral))
         : 0
       : 1,
     total = 0;
@@ -110,7 +203,7 @@ export function sampleSpeech(track: Track, i: number, timeMs: number): Frame | n
         other = frames[j];
       if (dt >= 86 || !other || other.occluded) break;
       if (sealed(other, neutral)) {
-        envelope = Math.min(envelope, dt / 60);
+        envelope = Math.min(envelope, dt / sealDuration(frames[j - direction], neutral));
         break;
       }
       if (closed) break;

@@ -12,14 +12,15 @@ npm run check
 npm run preview
 ```
 
-打开 http://127.0.0.1:8080/embed.html 验证默认人物。`npm run dev` 启动 Vue 和 React 同屏示例。独立 SDK 与框架测试会自行启动临时静态服务器，不读取语音凭据。
+打开 http://127.0.0.1:8080/ 验证默认人物。静态预览的首页指向 `embed.html`。`npm run dev` 启动 Vue 和 React 同屏示例。独立 SDK 与框架测试会自行启动临时静态服务器，不读取语音凭据。
 
 | 路径 | 职责 |
 | --- | --- |
 | `src/web/openlipsync.ts` | SDK 公共接口、输入校验和生命周期 |
-| `src/web/profile.ts`、`capture.ts` | 轨迹采样、插值和缺帧处理 |
+| `src/web/profile.ts`、`capture.ts`、`speech.ts` | 轨迹校验、采样、缺帧处理和发音动作 |
 | `src/web/render.ts`、`anatomy.ts` | WebGL 合成、嘴唇曲面、口腔解剖和材质 |
-| `src/web/app.ts`、`demo.ts`、`stream.ts` | 工作台、发音教学与实时播放 |
+| `src/web/app.ts`、`stream.ts` | 工作台和实时播放 |
+| `src/web/demo.ts`、`timing.ts`、`articulation.ts` | 例音选择、录音对齐和三维发音演示 |
 | `src/bindings/`、`examples/` | 宿主组件、挂载会话和接入示例 |
 | `web/` | 页面模板、样式和静态素材 |
 | `scripts/`、`tests/` | 构建、资产导出、语音桥接和测试 |
@@ -27,10 +28,10 @@ npm run preview
 
 ## 编译与发布
 
-- `npm run build:web` 编译浏览器和组件，生成 `dist/web/`、`dist/bindings/` 及声明。`npm run build` 还会构建 `examples/dist/`。
-- `npm run watch` 持续编译 TypeScript。修改静态素材时重新运行 `npm run build:web`。业务端使用 `node scripts/assets.mts <目标静态目录>` 导出 SDK。保留模型署名文件。
+- `npm run build:web` 使用 TypeScript 增量编译生成 `dist/web/`、`dist/bindings/`、声明文件和 Node 工具。`dist/bidi.mjs` 由本地语音服务使用，不会放入浏览器目录或 SDK 包。裸模块导入使用 `dist/sdk/`，与静态部署共用同一个 TypeScript 入口。Vite 将舌体模型打包到模块内，默认人物单独分包，传入自定义 `profile` 时无需加载。静态目录中的原始素材可独立缓存。`npm run build` 还会构建 `examples/dist/`。
+- `npm run watch` 持续编译 TypeScript。修改静态素材时重新运行 `npm run build:web`。业务端使用 `node scripts/assets.mts <目标静态目录>` 导出 SDK。安装 npm 包后可执行 `npm exec -- openlipsync-assets public/openlipsync`。两种导出方式都读取 `package.json` 的 `files` 白名单。新增浏览器运行时模块时将编译路径加入白名单，保留模型署名文件。
 - `npm run typecheck` 分别检查浏览器、Node 工具和测试，使用严格模式。`npm run lint` 执行 ESLint。`npm run format` 统一源码格式。提交前运行 `npm run check`。
-- `npm pack --dry-run` 可核对包清单。发布白名单包含 SDK、默认人物、模型与组件。工作台教学录音的用途限制见[录音说明](../web/voices/README.md)。
+- `npm run test:package` 会把本地打包产物离线装到空的测试项目，检查 README 教程、Node 导入、框架类型、资源导出、开发服务器和生产构建。测试将业务页面部署在 `/avatar/` 子路径，并用 Chrome 验证 WebGL 画面。`npm pack --dry-run` 可核对包清单。发布白名单包含 SDK、默认人物、模型与组件。工作台教学录音的用途限制见[录音说明](../web/voices/README.md)。
 - 编译结果不入库。导入 SDK 时使用构建出的 `.js` 路径。类型声明由同一份源代码生成。应用控制音频时钟、播放器释放及跨域资源授权。
 
 ## 本地工作台验收

@@ -66,43 +66,6 @@ fs.mkdirSync(folder, { recursive: true });
     assert(calibration.full[0]?.color.every(Number.isFinite));
     assert(Number.isFinite(calibration.full[0]?.curve));
     console.log('Dental calibration', calibration);
-    for (const [key, seconds] of Object.entries({
-      enStudio: [2.34, 43.53],
-      zhStudio: [1.5, 3.1],
-      hkStudio: [2, 5],
-    })) {
-      await p.click('#' + key);
-      await p.waitForFunction(
-        (k) => document.getElementById(k)!.ariaPressed === 'true' && ref.readyState >= 2,
-        key,
-      );
-      for (const t of seconds) {
-        await p.evaluate((t) => {
-          ref.currentTime = t;
-        }, t);
-        await p.waitForFunction(() => !ref.seeking && !action.seeking && action.readyState >= 2);
-        await p.waitForTimeout(450);
-        const img = await p.evaluate(() => {
-          const canvas = document.createElement('canvas');
-          canvas.width = 320;
-          canvas.height = 210;
-          const ctx = canvas.getContext('2d')!;
-          ctx.drawImage(
-            result,
-            result.width * 0.25,
-            result.height * 0.44,
-            result.width * 0.5,
-            result.height * 0.3,
-            0,
-            0,
-            320,
-            210,
-          );
-          return canvas.toDataURL().split(',')[1];
-        });
-        fs.writeFileSync(folder + '/' + key + t + '.png', Buffer.from(img, 'base64'));
-      }
-    }
     const compare = async () =>
       p.evaluate(async () => {
         const canvas = document.querySelector<HTMLCanvasElement>('#result')!,
@@ -125,21 +88,60 @@ fs.mkdirSync(folder, { recursive: true });
           refined = 0,
           outer = 0;
         for (let i = 0; i < a.length; i += 4) {
-          const delta = (x: Uint8Array, y: Uint8Array) =>
-            Math.max(...[0, 1, 2].map((k) => Math.abs(x[i + k] - y[i + k])));
-          if (delta(a, b) > 0) {
-            changed++;
+          const differs = (x: Uint8Array, y: Uint8Array) =>
+            x[i] !== y[i] || x[i + 1] !== y[i + 1] || x[i + 2] !== y[i + 2] || x[i + 3] !== y[i + 3];
+          const baseDiff = differs(a, b);
+          const detailDiff = differs(b, c);
+          if (baseDiff) changed++;
+          if (detailDiff) refined++;
+          if (baseDiff || detailDiff) {
             const x = ((i / 4) % w) / w,
               y = Math.floor(i / 4 / w) / h;
             if (x < 0.12 || x > 0.88 || y < 0.12 || y > 0.88) outer++;
           }
-          if (delta(b, c) > 0) refined++;
         }
         return { changed, refined, outer };
       });
-    const change = await compare();
-    console.log('Mode pixel differences', change);
-    assert(change.changed > 0 && change.refined > 0 && change.outer === 0);
+    for (const [key, seconds] of Object.entries({
+      enStudio: [2.34, 43.53],
+      zhStudio: [1.5, 3.1],
+      hkStudio: [2, 5],
+    })) {
+      await p.click('#' + key);
+      await p.waitForFunction(
+        (k) => document.getElementById(k)!.ariaPressed === 'true' && ref.readyState >= 2,
+        key,
+      );
+      for (const t of seconds) {
+        await p.evaluate((t) => {
+          ref.currentTime = t;
+        }, t);
+        await p.waitForFunction(() => !ref.seeking && !action.seeking && action.readyState >= 2);
+        await p.waitForTimeout(450);
+        const diff = await compare();
+        console.log('Mode pixel differences', key, t, diff);
+        assert(diff.changed > 0 && diff.refined > 0 && diff.outer === 0);
+        const img = await p.evaluate(() => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 320;
+          canvas.height = 210;
+          const ctx = canvas.getContext('2d')!;
+          ctx.drawImage(
+            result,
+            result.width * 0.25,
+            result.height * 0.44,
+            result.width * 0.5,
+            result.height * 0.3,
+            0,
+            0,
+            320,
+            210,
+          );
+          return canvas.toDataURL().split(',')[1];
+        });
+        fs.writeFileSync(folder + '/' + key + t + '.png', Buffer.from(img, 'base64'));
+      }
+    }
     await p.setInputFiles('#photos', '../../output/数字人动作/阿央/正面嘴型参考/01-自然闭口.png');
     await p.waitForFunction(() => document.querySelector<HTMLElement>('#samples')!.textContent === '1 张');
     await p.waitForTimeout(300);

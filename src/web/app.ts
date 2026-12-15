@@ -1,3 +1,4 @@
+import { loadOralModel } from './anatomy.js';
 import { loadProfile, lastFrame, sampleSpeech } from './profile.js';
 import { portraitMaterial, stage, topology, enamelExposure } from './render.js';
 import { startStream } from './stream.js';
@@ -34,6 +35,7 @@ quality.onchange = () => {
   dirty = true;
   localStorage.setItem('rigQuality', quality.value);
 };
+await loadOralModel();
 const scene = stage($('mesh'), $('result'), () => {
   dirty = true;
 });
@@ -1174,26 +1176,26 @@ function update(now = 0) {
         : followMode.value === 'reference'
           ? referencePose?.r
           : null;
-    const visibleOpening = scene.draw(
-      f,
-      track.neutral,
-      profile,
-      viewRotation ?? null,
-      target,
-      $('cutaway').checked,
-      $('wire').checked,
-      demo.tongue,
-      $('skin').checked,
-      $('sectioned').checked,
-      demo.lips,
-      resting || silent || Boolean(videoFrame && f?.atRest),
-      $('cutaway').checked,
-      $('tongueGrid').checked,
-      videoFrame,
+    const visibleOpening = scene.draw({
+      frame: f,
+      neutral: track.neutral,
+      samples: profile,
+      follow: viewRotation ?? null,
+      action: target,
+      cutaway: $('cutaway').checked,
+      wire: $('wire').checked,
+      inspectTongue: demo.tongue,
+      showSkin: $('skin').checked,
+      sectioned: $('sectioned').checked,
+      inspectLips: demo.lips,
+      resting: resting || silent || Boolean(videoFrame && f?.atRest),
+      tissues: $('cutaway').checked,
+      tongueGrid: $('tongueGrid').checked,
+      referenceVideo: videoFrame,
       language,
-      videoFrame && f && !f.occluded && !resting && !ref.seeking ? enamelExposure(ref, f) : null,
-      quality.value as Quality,
-    );
+      exposure: videoFrame && f && !f.occluded && !resting && !ref.seeking ? enamelExposure(ref, f) : null,
+      quality: quality.value as Quality,
+    });
     if (closeup) {
       focusMouth(zoomPanels[0], referencePose, ref.videoWidth, ref.videoHeight);
       const actorPose = target || profile[0];

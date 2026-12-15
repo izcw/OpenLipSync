@@ -52,6 +52,29 @@ import assert from 'node:assert/strict';
               if (!l.every(Number.isFinite) || l[4] < 0 || l[4] > 0.48) throw Error(key + ' ' + i);
               rows++;
             });
+            // Check the real decoded clips after their guide was time-warped.
+            const peakGap = Math.max(...d.lips.map((pose) => pose[0]));
+            const attackEnd = d.lips.findIndex((pose) => pose[0] === peakGap);
+            if (key === 'f' || key === 'v') {
+              if (!d.lips.slice(0, attackEnd).some((pose) => pose[3] >= 0.8) || d.lips.at(-1)![3] !== 0)
+                throw Error(lang + ' ' + key + ': missing contact or release');
+            }
+            if (
+              lang === 'en-US' &&
+              (key === 'θ' || key === 'ð') &&
+              !d.tongue.slice(0, attackEnd).some((pose) => pose[3] > 0.88)
+            )
+              throw Error(key + ': missing interdental onset');
+            if (lang === 'zh-CN' && key === 'x' && d.lips.some((pose) => pose[1] > 1.04))
+              throw Error('x: exaggerated lip spread');
+            if (lang === 'zh-CN' && key === 'sh' && d.lips.some((pose) => pose[4] > 0.03))
+              throw Error('sh: teeth too far apart');
+            if (
+              lang === 'yue-HK' &&
+              (key === 'ap' || key === 'aap') &&
+              (peakGap < 0.1 || d.lips.at(-1)![0] !== 0)
+            )
+              throw Error(key + ': missing open vowel or final closure');
           }
           return [keys.length, rows];
         }, lang),

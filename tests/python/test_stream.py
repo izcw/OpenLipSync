@@ -155,6 +155,27 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
             output.extend(data)
         self.assertEqual(output, pcm)
 
+    async def test_long_stream_preserves_samples_across_many_history_evictions(self):
+        pcm = np.arange(640163, dtype='<i2').tobytes()
+        chunks = [pcm[i:i+9431] for i in range(0, len(pcm), 9431)]
+        total = 0
+
+        def check(window, offset, count, fit, guide):
+            self.assertLessEqual(offset, server.HISTORY)
+            self.assertEqual(offset, min(total, server.HISTORY))
+            self.assertEqual(window, pcm[total-offset:total+count+server.LOOKAHEAD])
+            return [{}] * ((count+server.PCM_FRAME-1) // server.PCM_FRAME)
+
+        with patch.object(server, 'predict_packet', side_effect=check):
+            async for event in server.audio_blocks(reader_for(chunks), {}, None):
+                if event.get('done'):
+                    break
+                block = base64.b64decode(event['pcm'])
+                self.assertEqual(event['start']*2, total)
+                self.assertEqual(block, pcm[total:total+len(block)])
+                total += len(block)
+        self.assertEqual(total, len(pcm))
+
     async def test_empty_truncated_and_corrupt(self):
         for reader in [reader_for([]), reader_for([b'1']), reader_for([b'12'], False)]:
             with self.assertRaises(ValueError):

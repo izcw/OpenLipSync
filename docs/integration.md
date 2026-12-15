@@ -4,7 +4,9 @@
 
 ## 部署与生命周期
 
-静态部署时保留 `dist/web/` 的相对路径。最小运行集为 `openlipsync.js`、`profile.js`、`speech.js`、`render.js`、`anatomy.js`、`dental/` 和人物资料。默认示例还需要 `materials/profile.json` 和 `materials/ayang-front.png`。保留 [素材署名](../web/dental/ATTRIBUTION.md)。Vue/Vite 可以把这些文件放在 public/openlipsync 下。请使用 HTTP(S) 并正确提供 JS 模块的 MIME 类型。
+通过 [npm 方式](../README.md#2-安装-typescript-sdk) 安装后，直接导入 `openlipsync-browser` 即可。包内置默认资源，首次创建播放器时并行初始化人物与舌体，同一页面的播放器共享模型。只导入模块不会创建画布或请求网络资源。
+
+若要单独缓存静态文件，执行 `npm exec -- openlipsync-assets public/openlipsync` 并从部署的模块地址加载 SDK。静态部署时保留 `dist/web/` 的相对路径。最小运行集为 `openlipsync.js`、`default-avatar.js`、`profile.js`、`speech.js`、`render.js`、`anatomy.js`、`dental/` 和人物资料。默认示例还需要 `materials/profile.json` 和 `materials/ayang-front.png`。保留 [素材署名](../web/dental/ATTRIBUTION.md)。Vue/Vite 可以把这些文件放在 public/openlipsync 下。请使用 HTTP(S) 并正确提供 JS 模块的 MIME 类型。
 
 ```ts
 import { apiVersion, createOpenLipSync, loadTrack } from '/openlipsync/openlipsync.js';
@@ -38,6 +40,19 @@ player.draw();               // 恢复静态人物的闭口状态
 
 ## 轨迹和视频
 
+`loadTrack(url)` 负责请求并校验完整轨迹。若业务端已有解码后的 JSON，例如通过 WebSocket 收到一条完整轨迹，可直接调用 `parseTrack(value)`。这两种入口都返回 `Track`。在接收数据时校验一次，随后把结果传给 `draw`，不要在逐帧回调里反复解析。输入无效时抛出 `TypeError`，帧和时间点的索引从 0 开始。
+
+| 字段 | 数据格式 |
+| --- | --- |
+| `times`、`frames` | 非空且等长，时间为非负毫秒，允许相邻时间相同，取最后一帧。丢失的帧用 `null` 占位。 |
+| `neutral`、`p` | 各 40 个三维点，每点三个有限数值。 |
+| `r`、`origin`、`scale` | 按行排列的 9 个旋转矩阵分量、二维原点、正数缩放。 |
+| `tongue`、`guideLips`、`guideGap` | 可选。四维舌位、四维唇形引导、目标开口。引导依次为张口、宽度倍率、收圆和唇齿接触。 |
+| `expression`、`tissue` | 可选。10 个表情系数和 4 个三维口周位移。 |
+| `language` | 可选。`zh-CN`、`yue-HK` 或 `en-US`。 |
+
+### 用音频驱动
+
 ```ts
 // 使用工作台服务时，audio 与 track 来自同一份整句合成结果。
 const track = await loadTrack('/data/' + speechId + '/track.json');
@@ -55,7 +70,7 @@ audio.onended = () => player.draw();
 
 ```ts
 // video 是人物动作视频，motion 是它自己的 track.json。驱动音频独立计时。
-function presented(now, meta) {
+function presented(_now: number, meta: VideoFrameCallbackMetadata) {
   const actor = { video, track: motion, timeMs: meta.mediaTime * 1000 };
   player.draw({ actor, track, timeMs: audio.currentTime * 1000 });
   callback = video.requestVideoFrameCallback(presented);

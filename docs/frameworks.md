@@ -8,17 +8,16 @@
 
 ```sh
 npm --prefix ../OpenLipSync ci
-npm --prefix ../OpenLipSync run build:web
-npm install ../OpenLipSync
-node ../OpenLipSync/scripts/assets.mts public/openlipsync
+npm pack ../OpenLipSync
+npm install ./openlipsync-browser-1.0.0.tgz
 ```
 
-脚本将运行时、舌体模型和默认人物复制到指定的静态目录。更新版本后重新复制。子路径部署时设置 sdkUrl，例如 `/museum/openlipsync/openlipsync.js`。仅使用可信的本地模块地址。服务需提供静态文件，不能把脚本、模型或 JSON 路径重写成应用首页。
+组件在挂载时按需加载包内 SDK，内置人物和舌体模型可直接使用。若希望多处复用独立部署的静态资源，执行 `npm exec -- openlipsync-assets public/openlipsync` 并显式设置 `sdkUrl`。子路径部署可指定 `/museum/openlipsync/openlipsync.js`。仅使用可信的模块地址。升级后重新导出，并保留模型署名。
 
 ## Vue 3.3+
 
 ```vue
-<script setup>
+<script setup lang="ts">
 import { ref } from 'vue'
 import { OpenLipSync } from 'openlipsync-browser/vue'
 const gap = ref(0)
@@ -32,7 +31,7 @@ const gap = ref(0)
 
 ## React 18.2 / 19
 
-```jsx
+```tsx
 import { useState } from 'react'
 import { OpenLipSync } from 'openlipsync-browser/react'
 
@@ -51,7 +50,7 @@ export default function Avatar() {
 | 属性或事件 | 用法 |
 | --- | --- |
 | profile | 人物 profile.json 的 URL。省略时使用内置阿央。变更后重新创建实例 |
-| sdkUrl | 默认 /openlipsync/openlipsync.js，变更后重新加载 |
+| sdkUrl | 默认从已安装的包动态加载。传入静态模块 URL 时改用指定版本，变更后重新加载 |
 | quality | basic、balanced 或 detail，默认 balanced |
 | input | 每次更新传新对象。支持 pose、track、timeMs、source 和 actor。详见 [类型](../src/web/openlipsync.ts) |
 | @ready / onReady | 初始化后收到 Player。高频播放可直接调用 player.draw，避免每帧更新组件树 |

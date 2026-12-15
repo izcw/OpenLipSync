@@ -1,6 +1,7 @@
 // Public browser API. Only the host owns playback, clocks and animation scheduling.
 import { stage } from './render.js';
-import { loadProfile, lastFrame, sampleSpeech } from './profile.js';
+import { loadOralModel } from './anatomy.js';
+import { loadProfile, lastFrame, sampleSpeech, decodeTrack, contour, vector } from './profile.js';
 
 export type Quality = 'basic' | 'balanced' | 'detail';
 
@@ -68,35 +69,26 @@ export interface PlayerOptions {
 export const version = '1.0.0';
 export const apiVersion = 1;
 export const qualities: readonly Quality[] = Object.freeze(['basic', 'balanced', 'detail']);
-const vector = (a: unknown, n: number) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
-const contour = (a: unknown): a is Point[] =>
-  Array.isArray(a) && a.length === 40 && a.every((p) => vector(p, 3));
 function number(value: number, min: number, max: number) {
   if (!Number.isFinite(value) || value < min || value > max)
     throw new RangeError('Expected ' + min + ' … ' + max);
   return value;
 }
 
-// Validate the time axis once when loading, never scan a long clip per draw.
+/** Validate a decoded JSON track once. Frame indices in errors are zero-based. */
+export function parseTrack(value: unknown): Track {
+  return decodeTrack(value);
+}
+
 export async function loadTrack(url: URL | string): Promise<Track> {
   const response = await fetch(url);
   if (!response.ok) throw Error('Track HTTP ' + response.status);
-  const track = await response.json();
-  const { times, frames } = track;
-  if (
-    !Array.isArray(times) ||
-    !times.length ||
-    !Array.isArray(frames) ||
-    times.length !== frames.length ||
-    times.some((v, i) => !Number.isFinite(v) || v < 0 || (i > 0 && v < times[i - 1]))
-  )
-    throw Error('Invalid track timeline');
-  return track;
+  return parseTrack(await response.json());
 }
 
 export async function createOpenLipSync({
   canvas,
-  profile = new URL('./materials/profile.json', import.meta.url),
+  profile,
   quality = 'balanced',
 }: PlayerOptions): Promise<Player> {
   if (!(canvas instanceof HTMLCanvasElement)) throw TypeError('Expected a dedicated canvas');
@@ -105,7 +97,11 @@ export async function createOpenLipSync({
     quality = value;
   }
   setQuality(quality);
-  let samples: Awaited<ReturnType<typeof loadProfile>> | null = await loadProfile(profile);
+  const loaded =
+    profile === undefined
+      ? import('./default-avatar.js').then(({ calibration, portrait }) => loadProfile(calibration, portrait))
+      : loadProfile(profile);
+  let samples: Awaited<typeof loaded> | null = (await Promise.all([loaded, loadOralModel()]))[0];
   let renderer: ReturnType<typeof stage> | null = stage(null, canvas);
   function draw({ pose, track, timeMs = 0, actor, source = 'speech' }: Input = {}) {
     if (!renderer || !samples) throw Error('Renderer disposed');
@@ -153,26 +149,19 @@ export async function createOpenLipSync({
       tongue = shape || null;
       rest = gap <= 0.001;
     }
-    renderer.draw(
+    renderer.draw({
       frame,
       neutral,
       samples,
-      false,
-      target,
-      false,
-      false,
-      tongue,
-      true,
-      false,
-      lips,
-      rest,
-      false,
-      false,
-      reference,
-      frame.language ?? 'zh-CN',
-      null,
+      action: target,
+      inspectTongue: tongue,
+      inspectLips: lips,
+      resting: rest,
+      tongueGrid: false,
+      referenceVideo: reference,
+      language: frame.language ?? 'zh-CN',
       quality,
-    );
+    });
     return true;
   }
   draw();

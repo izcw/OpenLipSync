@@ -588,6 +588,9 @@ def predict_packet(window, offset, count, fitted, guide):
 
 async def audio_blocks(reader, fitted, guide):
     pcm = bytearray()
+    # Dropped bytes precede this buffer. Keep offsets on the same global
+    # 16 kHz clock after discarding history outside the acoustic window.
+    dropped = 0
     sent = 0
     while True:
         raw = await asyncio.wait_for(reader.readline(), 30)
@@ -614,9 +617,14 @@ async def audio_blocks(reader, fitted, guide):
             start = max(0, sent - HISTORY)
             window = bytes(pcm[start:end + LOOKAHEAD])
             frames = await asyncio.to_thread(predict_packet, window, sent - start, count, fitted, guide)
-            yield {'start': sent // 2, 'pcm': base64.b64encode(pcm[sent:end]).decode(),
+            yield {'start': (dropped + sent) // 2, 'pcm': base64.b64encode(pcm[sent:end]).decode(),
                    'stepMs': 20, 'frames': frames}
             sent = end
+        if sent > HISTORY:
+            trim = sent - HISTORY
+            del pcm[:trim]
+            dropped += trim
+            sent -= trim
         if done:
             if not sent:
                 raise ValueError('语音服务返回空音频。')
@@ -626,7 +634,7 @@ async def audio_blocks(reader, fitted, guide):
 
 async def open_bridge(language):
     return await asyncio.create_subprocess_exec(
-        'node', str(HERE / 'scripts/bidi.mts'),
+        'node', str(HERE / 'dist/bidi.mjs'),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         env={**os.environ, 'MINIMAX_API_KEY': KEY, 'RIG_VOICE': VOICES[language][1],
              'RIG_BOOST': VOICES[language][2]},
@@ -682,7 +690,7 @@ async def speech_stream(body: Speech):
 
 
 WEB = HERE / 'dist/web'
-if not (WEB / 'app.js').is_file():
+if not (WEB / 'app.js').is_file() or not (HERE / 'dist/bidi.mjs').is_file():
     raise RuntimeError('请在 OpenLipSync 目录执行 npm ci 和 npm run build:web。')
 
 
