@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { preview } from 'vite';
+import { verifyContextRestore } from './context-restore.ts';
 import { tongueClearance } from './tongue-clearance.ts';
 (async () => {
   const server = process.argv[2]
@@ -84,6 +85,7 @@ import { tongueClearance } from './tongue-clearance.ts';
       rejected: true,
       closed: true,
     });
+    console.log('WebGL restoration', await page.evaluate(verifyContextRestore));
     const scan = await page.evaluate(tongueClearance);
     console.log('Tongue/teeth clearance', scan);
     assert.equal(scan.error, 0);

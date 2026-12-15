@@ -1,5 +1,5 @@
 // Public browser API. Only the host owns playback, clocks and animation scheduling.
-import { stage } from './render.js';
+import { stage, type StageInput } from './render.js';
 import { loadOralModel } from './anatomy.js';
 import { loadProfile, lastFrame, sampleSpeech, decodeTrack, contour, vector } from './profile.js';
 
@@ -102,7 +102,20 @@ export async function createOpenLipSync({
       ? import('./default-avatar.js').then(({ calibration, portrait }) => loadProfile(calibration, portrait))
       : loadProfile(profile);
   let samples: Awaited<typeof loaded> | null = (await Promise.all([loaded, loadOralModel()]))[0];
-  let renderer: ReturnType<typeof stage> | null = stage(null, canvas);
+  // Keep only the most recent sampled state, never the whole animation.
+  // A suspended player may not get another draw call when the GPU returns.
+  let latest: StageInput | null = null;
+  let videoTime = 0;
+  let renderer: ReturnType<typeof stage> | null = stage(null, canvas, () => {
+    if (!renderer || !latest) return;
+    const video = latest.action?.image;
+    if (
+      video instanceof HTMLVideoElement &&
+      (video.readyState < 2 || video.seeking || video.currentTime !== videoTime)
+    )
+      return;
+    renderer.draw(latest);
+  });
   function draw({ pose, track, timeMs = 0, actor, source = 'speech' }: Input = {}) {
     if (!renderer || !samples) throw Error('Renderer disposed');
     if (pose && track) throw TypeError('Choose pose or track');
@@ -149,7 +162,7 @@ export async function createOpenLipSync({
       tongue = shape || null;
       rest = gap <= 0.001;
     }
-    renderer.draw({
+    latest = {
       frame,
       neutral,
       samples,
@@ -161,7 +174,10 @@ export async function createOpenLipSync({
       referenceVideo: reference,
       language: frame.language ?? 'zh-CN',
       quality,
-    });
+    };
+    videoTime = target?.image.currentTime ?? 0;
+    if (renderer.lost) return false;
+    renderer.draw(latest);
     return true;
   }
   draw();
@@ -170,8 +186,8 @@ export async function createOpenLipSync({
     setQuality,
     dispose() {
       if (!renderer) return;
-      renderer = samples = null;
-      canvas.getContext('webgl')?.getExtension('WEBGL_lose_context')?.loseContext();
+      renderer.dispose();
+      renderer = samples = latest = null;
     },
   };
 }

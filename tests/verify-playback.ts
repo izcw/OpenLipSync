@@ -52,7 +52,16 @@ try {
       if (gl.getError() !== gl.NO_ERROR) throw Error('WebGL drawing failed');
       return timings;
     }
-    return { run, renderer, size: [video.videoWidth, video.videoHeight], dispose: () => player.dispose() };
+    return {
+      run,
+      renderer,
+      canvas,
+      video,
+      player,
+      track,
+      size: [video.videoWidth, video.videoHeight],
+      dispose: () => player.dispose(),
+    };
   });
   async function storage() {
     await remote.send('HeapProfiler.collectGarbage');
@@ -85,6 +94,54 @@ try {
     if (retained !== null) assert(retained < 3, 'Renderer storage grew with track length');
     start += 108;
   }
+  // A resumed GPU must never replay a pose against a newer video frame.
+  const replay = await fixture.evaluate(async ({ canvas, video, player, track }) => {
+    const gl = canvas.getContext('webgl')!;
+    const draw = () =>
+      player.draw({ pose: { gap: 0.17 }, actor: { video, track, timeMs: video.currentTime * 1000 } });
+    const listen = (el: EventTarget, kind: string) =>
+      new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(Error('No ' + kind)), 7000);
+        el.addEventListener(
+          kind,
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+    if (!draw()) throw Error('Missing opening frame');
+    const original = canvas.toDataURL();
+    async function cycle(seek: boolean) {
+      const ext = gl.getExtension('WEBGL_lose_context')!;
+      const lost = listen(canvas, 'webglcontextlost');
+      ext.loseContext();
+      await lost;
+      await new Promise(requestAnimationFrame);
+      if (seek) {
+        const jumped = listen(video, 'seeked');
+        video.currentTime = 1.5;
+        await jumped;
+      }
+      const resume = listen(canvas, 'webglcontextrestored');
+      ext.restoreContext();
+      await resume;
+    }
+    await cycle(false);
+    const sameFrame = canvas.toDataURL() === original;
+    await cycle(true);
+    // A fresh transparent framebuffer should still be clear until the host
+    // supplies the pose timestamp corresponding to the new decoded image.
+    const pixel = new Uint8Array(4);
+    gl.readPixels(canvas.width >> 1, canvas.height >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    const skipped = pixel[3] === 0;
+    const ready = draw();
+    gl.readPixels(canvas.width >> 1, canvas.height >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    return { sameFrame, skipped, ready: ready && pixel[3] === 255 && canvas.toDataURL() !== original };
+  });
+  console.log('Video context recovery', replay);
+  assert.deepEqual(replay, { sameFrame: true, skipped: true, ready: true });
   await fixture.evaluate(({ dispose }) => dispose());
   await fixture.dispose();
 } finally {

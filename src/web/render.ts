@@ -27,7 +27,7 @@ type Renderer = ReturnType<typeof webgl>;
 type Rim = ReturnType<typeof specimenRim>;
 // The inspector and the portrait share one solved pose. Keep camera-only
 // options separate from numeric observations and never pass reference pixels.
-interface StageInput {
+export interface StageInput {
   frame: RigFrame | null;
   neutral: Contour;
   samples: MaterialSample[];
@@ -1178,6 +1178,10 @@ function webgl(canvas: HTMLCanvasElement, frontFill = false) {
   }
   return {
     oral,
+    lost: () => gl.isContextLost(),
+    release() {
+      if (!gl.isContextLost()) gl.getExtension('WEBGL_lose_context')?.loseContext();
+    },
     colorWrite(on: boolean) {
       gl.colorMask(on, on, on, on);
     },
@@ -1796,8 +1800,34 @@ export function stage(
   actorCanvas: HTMLCanvasElement,
   invalidate?: () => void,
 ) {
-  const mesh = meshCanvas && webgl(meshCanvas, true),
-    actor = webgl(actorCanvas);
+  let mesh = meshCanvas && webgl(meshCanvas, true);
+  let actor: Renderer | null = webgl(actorCanvas);
+  const events = new AbortController();
+  const { signal } = events;
+  // Restored contexts keep their canvas, but none of their old shaders,
+  // textures or buffers. Rebuild just that view, preserving orbit and pose.
+  function observe(canvas: HTMLCanvasElement, model: boolean) {
+    canvas.addEventListener(
+      'webglcontextlost',
+      (event) => {
+        event.preventDefault();
+        if (model) mesh = null;
+        else actor = null;
+      },
+      { signal },
+    );
+    canvas.addEventListener(
+      'webglcontextrestored',
+      () => {
+        if (model) mesh = webgl(canvas, true);
+        else actor = webgl(canvas);
+        invalidate?.();
+      },
+      { signal },
+    );
+  }
+  observe(actorCanvas, false);
+  if (meshCanvas) observe(meshCanvas, true);
   let yaw = 0,
     pitch = 0,
     zoom = 1,
@@ -1957,7 +1987,7 @@ export function stage(
   // Composition accepts only an actor and the solved rig, never a reference
   // frame, reference pixels or detector scores. Orbit controls stay local.
   function compose(s: Portrait, rig: SolvedRig) {
-    if (!s.p) return;
+    if (!actor || !s.p) return;
     const {
       lips,
       resting,
@@ -2087,20 +2117,31 @@ export function stage(
     return Math.abs(dx * ly - dy * lx) > Math.max(span, span * span * 0.035);
   }
   if (meshCanvas) {
-    meshCanvas.onpointerdown = (e) => {
-      drag = [e.clientX, e.clientY];
-      meshCanvas.setPointerCapture(e.pointerId);
-    };
-    meshCanvas.onpointerup = meshCanvas.onpointercancel = () => {
+    meshCanvas.addEventListener(
+      'pointerdown',
+      (e) => {
+        drag = [e.clientX, e.clientY];
+        meshCanvas.setPointerCapture(e.pointerId);
+      },
+      { signal },
+    );
+    const release = () => {
       drag = null;
     };
-    meshCanvas.onpointermove = (e) => {
-      if (!drag) return;
-      yaw -= (e.clientX - drag[0]) * 0.012;
-      pitch = clip(pitch + (e.clientY - drag[1]) * 0.012, -1.5, 1.5);
-      drag = [e.clientX, e.clientY];
-      invalidate?.();
-    };
+    meshCanvas.addEventListener('pointerup', release, { signal });
+    meshCanvas.addEventListener('pointercancel', release, { signal });
+    meshCanvas.addEventListener('lostpointercapture', release, { signal });
+    meshCanvas.addEventListener(
+      'pointermove',
+      (e) => {
+        if (!drag) return;
+        yaw -= (e.clientX - drag[0]) * 0.012;
+        pitch = clip(pitch + (e.clientY - drag[1]) * 0.012, -1.5, 1.5);
+        drag = [e.clientX, e.clientY];
+        invalidate?.();
+      },
+      { signal },
+    );
     meshCanvas.addEventListener(
       'wheel',
       (e) => {
@@ -2108,10 +2149,19 @@ export function stage(
         zoom = clip(zoom * Math.exp(-e.deltaY * 0.001), 0.45, 3);
         invalidate?.();
       },
-      { passive: false },
+      { passive: false, signal },
     );
   }
   return {
+    get lost() {
+      return !actor || actor.lost();
+    },
+    dispose() {
+      events.abort();
+      mesh?.release();
+      actor?.release();
+      mesh = actor = null;
+    },
     reset() {
       yaw = pitch = 0;
       zoom = 1;
@@ -2142,10 +2192,11 @@ export function stage(
         mesh.clear([0.067, 0.067, 0.067]);
         drawFloor();
       }
-      actor.clear([0.93, 0.93, 0.93], s);
-
-      actor.vertices(background);
-      actor.draw(quad, [1, 1, 1], s.image);
+      if (actor) {
+        actor.clear([0.93, 0.93, 0.93], s);
+        actor.vertices(background);
+        actor.draw(quad, [1, 1, 1], s.image);
+      } else if (!mesh) return false;
       if (inspectLips) {
         // An isolated sound owns both views even when the source is paused.
         frame = { p: neutral, tongue: inspectTongue ?? undefined };
