@@ -194,25 +194,41 @@ def train_recordings(recordings):
                 neutral=neutral,lower=x.min(axis=0),upper=x.max(axis=0))
 
 
-def predict(pcm, fitted, step_ms=40):
-    times=np.arange(0,len(pcm)/32,step_ms)
-    if step_ms==20:
-        # Each phase uses its own 20 ms shifted audio windows and recurrent pass.
-        features=np.empty((len(times),len(fitted['mean'])))
-        features[::2]=articulations(pcm,times[::2])
-        if len(times)>1:
-            features[1::2]=articulations(pcm[640:],times[1::2]-20)
+def predict(pcm, fitted, step_ms=40, *, frame_start=0, frame_count=None):
+    """Evaluate the full recurrent window but only project the requested time span."""
+    if step_ms <= 0 or frame_start < 0 or (frame_count is not None and frame_count < 0):
+        raise ValueError('帧间隔或输出范围无效。')
+    stop = len(pcm) / 32
+    if frame_count is not None:
+        stop = min(stop, (frame_start + frame_count) * step_ms)
+    times = np.arange(frame_start * step_ms, stop, step_ms, dtype=float)
+    neutral = fitted['neutral']
+    if not len(times):
+        return dict(frames=[], times=[], neutral=neutral.tolist(), coverage=1)
+    if step_ms == 20:
+        # Both phases must stay aligned to the *window*, including an odd first frame.
+        features = np.empty((len(times), len(fitted['mean'])))
+        for phase in range(2):
+            rows = slice((frame_start + phase) % 2, None, 2)
+            if len(times[rows]):
+                features[rows] = articulations(pcm[phase*640:], times[rows] - phase*20)
     else:
-        features=articulations(pcm,times)
-    features=(features-fitted['mean'])/fitted['scale']
-    features=np.clip(features,fitted['lower']-.5,fitted['upper']+.5)
-    poses=(features@fitted['weights']+fitted['baseline']).reshape(-1,40,3)
-    neutral=fitted['neutral']
-    sound=np.frombuffer(pcm,dtype='<i2').astype(float)
-    frames=[]
-    for t,pose in zip(times,poses):
-        window=sound[int(t*16):int(t*16)+640]
-        if not len(window) or np.mean(window**2)<55**2:
-            pose=neutral
-        frames.append(dict(p=pose.round(5).tolist(),r=[1,0,0,0,1,0,0,0,1],origin=[.5,.5],scale=.3))
-    return dict(frames=frames,times=times.tolist(),neutral=neutral.tolist(),coverage=1)
+        features = articulations(pcm, times)
+    features = (features - fitted['mean']) / fitted['scale']
+    np.clip(features, fitted['lower'] - .5, fitted['upper'] + .5, out=features)
+    poses = (features @ fitted['weights'] + fitted['baseline']).reshape(-1, 40, 3)
+
+    # Silence is measured over the same 40 ms windows, including a short final
+    # window. Prefix sums share the overlapping samples of the two 50 Hz phases.
+    starts = (times * 16).astype(np.intp)
+    origin = starts[0]
+    sound = np.frombuffer(pcm, dtype='<i2')[origin:starts[-1]+640].astype(float)
+    starts -= origin
+    ends = np.minimum(starts + 640, len(sound))
+    energy = np.empty(len(sound) + 1)
+    energy[0] = 0
+    np.cumsum(sound * sound, out=energy[1:])
+    poses[energy[ends] - energy[starts] < 55**2 * (ends - starts)] = neutral
+    frames = [dict(p=pose, r=[1,0,0,0,1,0,0,0,1], origin=[.5,.5], scale=.3)
+              for pose in poses.round(5).tolist()]
+    return dict(frames=frames, times=times.tolist(), neutral=neutral.tolist(), coverage=1)

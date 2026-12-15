@@ -140,13 +140,15 @@ const actorOperation = (status: string, fn: Operation) => operation(status, fn, 
 async function operation(status: string, fn: Operation, report = message) {
   if (busy) return;
   busy = true;
+  if (liveClock) voiceMessage('');
+  stopLive();
   stopDemo();
   media.pause();
   resetMetrics();
   report(status);
   document
     .querySelectorAll<HTMLButtonElement | HTMLInputElement>(
-      'aside button,.library button,.library input,.library select,#play,#step,#prevStep',
+      'aside button,aside select,.library button,.library input,.library select,#play,#step,#prevStep',
     )
     .forEach((el) => (el.disabled = true));
   try {
@@ -158,7 +160,7 @@ async function operation(status: string, fn: Operation, report = message) {
     busy = false;
     document
       .querySelectorAll<HTMLButtonElement | HTMLInputElement>(
-        'aside button,.library button,.library input,.library select,#play,#step,#prevStep',
+        'aside button,aside select,.library button,.library input,.library select,#play,#step,#prevStep',
       )
       .forEach((el) => (el.disabled = false));
     updateUpload();
@@ -446,10 +448,7 @@ async function character(id: string, details?: Person, add = false) {
 }
 async function setReference(id: string, label: string) {
   stopDemo();
-  if (liveClock) {
-    liveClock.pause();
-    liveClock = null;
-  }
+  stopLive();
   const data: Track = await json('/data/' + id + '/track.json');
   audio.pause();
   ref.pause();
@@ -563,50 +562,79 @@ $('photos').onchange = () => {
       actorMessage('角色校准完成');
     });
 };
+function voiceMessage(text: string, failed = false) {
+  $('voiceStatus').textContent = text;
+  $('voiceStatus').classList.toggle('error', failed);
+}
+function stopLive() {
+  if (!liveClock) return;
+  liveClock.pause();
+  liveClock = null;
+  media = ref;
+  speech = false;
+  track = reference;
+  referenceIdle = true;
+  previous = -1;
+  dirty = true;
+  $('live').textContent = '实时试读';
+  $('live').setAttribute('aria-pressed', 'false');
+  $('back').hidden = true;
+}
 function speechReference() {
   return longClips[{ 'zh-CN': 'zhStudio', 'yue-HK': 'hkStudio', 'en-US': 'enStudio' }[language]][0];
 }
 $('speak').onclick = () =>
-  operation('正在合成语音并预测唇形…', async () => {
-    const text = $('text').value.trim();
-    if (!text) throw Error('请输入试读内容。');
-    resetMetrics(true);
-    const { id } = await json<{ id: string }>('/api/speech', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, reference: speechReference(), language }),
-    });
-    const newTrack = await json<Track>('/data/' + id + '/track.json');
-    ref.pause();
-    audio.src = '/data/' + id + '/speech.mp3';
-    media = audio;
-    track = newTrack;
-    speech = true;
-    dirty = true;
-    $('sourceLabel').textContent = '参考视频已暂停 · 当前由合成音频驱动';
-    $('back').hidden = false;
-    message('语音已就绪');
-    await audio.play();
-  });
+  operation(
+    '正在合成语音并预测唇形…',
+    async () => {
+      const text = $('text').value.trim();
+      if (!text) throw Error('请输入试读内容。');
+      resetMetrics(true);
+      const { id } = await json<{ id: string }>('/api/speech', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, reference: speechReference(), language }),
+      });
+      const newTrack = await json<Track>('/data/' + id + '/track.json');
+      ref.pause();
+      audio.src = '/data/' + id + '/speech.mp3';
+      media = audio;
+      track = newTrack;
+      speech = true;
+      dirty = true;
+      $('sourceLabel').textContent = '参考视频已暂停 · 当前由合成音频驱动';
+      $('back').hidden = false;
+      voiceMessage('语音已就绪');
+      await audio.play();
+    },
+    voiceMessage,
+  );
 $('back').onclick = () =>
   operation('恢复视频轨迹…', async () =>
     setReference(referenceId, JSON.parse(localStorage.getItem('rigReference') || 'null')[1]),
   );
 $('live').onclick = async () => {
   if (busy) return;
+  if (liveClock) {
+    stopLive();
+    resetMetrics();
+    voiceMessage('已停止试读');
+    return;
+  }
   const text = $('text').value.trim();
   if (!text) {
-    message('请输入试读内容。', true);
+    voiceMessage('请输入试读内容。', true);
     return;
   }
   stopDemo();
   media.pause();
+  action.pause();
   resetMetrics(true);
-  busy = true;
-  message('正在连接实时语音…');
+  delete $('live').dataset.measurement;
+  voiceMessage('正在连接实时语音…');
   let active: Realtime | undefined;
   try {
-    active = await startStream(
+    active = startStream(
       text,
       speechReference(),
       (neutral) => {
@@ -615,6 +643,7 @@ $('live').onclick = async () => {
       },
       (sample, frames, stepMs) => {
         if (media !== active?.clock) return;
+        if (!sample) voiceMessage('正在播放…');
         for (const [i, frame] of frames.entries()) {
           track.times.push(sample / 16 + i * stepMs);
           track.frames.push(frame);
@@ -627,24 +656,29 @@ $('live').onclick = async () => {
     speech = true;
     track = { neutral: reference.neutral, frames: [], times: [], coverage: 1 };
     previous = -1;
-    $('sourceLabel').textContent = 'MiniMax · 边合成边播放';
-    $('back').hidden = false;
-    busy = false;
+    $('live').textContent = '停止试读';
+    $('live').setAttribute('aria-pressed', 'true');
+    $('back').hidden = true;
     const result = await active.read();
     if (media === active.clock) {
       $('live').dataset.measurement = JSON.stringify(result);
       dirty = true;
-      message(
-        '首包排定播放 ' + durationLabel(result.firstAudio ?? 0) + ' · 缓冲中断 ' + result.underruns + ' 次',
+      voiceMessage(
+        '首包 ' +
+          durationLabel(result.firstPacket ?? 0) +
+          ' · 排定播放 ' +
+          durationLabel(result.firstAudio ?? 0) +
+          ' · 中断 ' +
+          result.underruns +
+          ' 次',
       );
     }
   } catch (e) {
-    if (!(e instanceof Error && e.name === 'AbortError') && (!active || media === active.clock)) {
+    if (!active || media === active.clock) {
+      stopLive();
       resetMetrics();
-      message(errorMessage(e), true);
+      voiceMessage(errorMessage(e), true);
     }
-  } finally {
-    busy = false;
   }
 };
 const followMode = $('follow').elements.namedItem('pose') as RadioNodeList;
@@ -726,10 +760,27 @@ function renderCards() {
     }),
   );
 }
+const prompts: Record<Language, string> = {
+  'zh-CN': $('text').defaultValue,
+  'en-US': "Welcome to the museum. Let's take a closer look at this exhibit.",
+  'yue-HK': '歡迎嚟到博物館，我哋一齊睇吓呢件展品啦。',
+};
+$('voiceLanguage').onchange = () => {
+  const value = $('voiceLanguage').value;
+  if (isLanguage(value))
+    void switchLanguage($(({ 'zh-CN': 'zhTab', 'en-US': 'enTab', 'yue-HK': 'yueTab' } as const)[value]));
+};
 async function switchLanguage(tab: HTMLButtonElement) {
   if (!isLanguage(tab.dataset.lang)) return;
   stopDemo();
+  if (language !== tab.dataset.lang) {
+    stopLive();
+    voiceMessage('');
+    if ($('text').value === prompts[language]) $('text').value = prompts[tab.dataset.lang];
+  }
   language = tab.dataset.lang;
+  $('voiceLanguage').value = language;
+  $('text').lang = language;
   group = '';
   for (const b of document.querySelectorAll<HTMLButtonElement>('[data-lang]')) {
     b.setAttribute('aria-selected', String(b === tab));
@@ -773,6 +824,11 @@ function activeExample() {
   return examples.get(language + '/' + selected);
 }
 async function playExample(key: string) {
+  if (busy) return;
+  if (liveClock) {
+    stopLive();
+    voiceMessage('');
+  }
   stopDemo();
   media.pause();
   selected = key;
@@ -1024,6 +1080,13 @@ function setLabel(id: string, value: string) {
 }
 function update(now = 0) {
   requestAnimationFrame(update);
+  if (liveClock?.ended) {
+    if (openingStart !== null) {
+      $('firstOpen').textContent = '未检测到';
+      openingStart = null;
+    }
+    stopLive();
+  }
   const live = liveClock !== null && media === liveClock;
   setDisabled('time', busy || live);
   setDisabled('play', busy || live);

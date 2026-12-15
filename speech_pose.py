@@ -2,9 +2,12 @@
 from functools import lru_cache
 from pathlib import Path
 import sys
+from threading import Lock
 
 import numpy as np
 from scipy.signal import resample_poly
+
+_forward_lock = Lock()
 
 ROOT=Path(__file__).resolve().parents[2]
 
@@ -38,9 +41,14 @@ def articulations(pcm,times):
     bank.accept_waveform(8000,np.pad(waveform,(0,2400)).tolist())
     count=bank.num_frames_ready//2*2
     x=np.stack([bank.get_frame(i) for i in range(count)])
-    with torch.inference_mode():
+    # The upstream model stores item_len on the module during forward().
+    # Protect concurrent requests of different lengths from sharing this state.
+    with _forward_lock, torch.inference_mode():
         h=torch.zeros(2,1,192)
         y=model(torch.from_numpy(x).float()[None],h,h)[0][0].numpy()
     # The upstream demo trims five 25 Hz predictions for alignment.
     times=np.asarray(times)/40+5
-    return np.stack([np.interp(times,np.arange(len(y)),channel) for channel in y.T],axis=1)
+    if np.all(times == np.floor(times)):
+        return y[np.clip(times.astype(np.intp), 0, len(y)-1)].astype(float)
+    axis = np.arange(len(y))
+    return np.stack([np.interp(times, axis, channel) for channel in y.T], axis=1)

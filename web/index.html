@@ -34,7 +34,11 @@
 <div class="practice-controls"><label><input type="checkbox" id="slowDemo">慢速重播 · 0.65×</label><span id="syllable" hidden><label>发音进度 <input step="0.01" id="phase" type="range" min="0" max="100" value="0"></label></span><output id="articulationHint" aria-live="polite"></output></div>
 <audio id="demoVoice" preload="auto"></audio></section>
 </section>
-<aside aria-label="工作台设置"><section id="voicePanel"><h3>语音试读</h3><label for="text">MiniMax · speech-2.8-turbo</label><textarea id="text" maxlength="200" rows="3">妈妈带我去博物馆，我们一起看看这件展品吧。</textarea><button id="live" class="primary">实时试读</button> <button id="speak">整句合成</button><button id="back" hidden>返回视频驱动</button></section>
+<aside aria-label="工作台设置"><section id="voicePanel">
+<div class="voice-title"><h3>语音试读</h3><select id="voiceLanguage" aria-label="试读语言">
+<option value="zh-CN">普通话</option><option value="yue-HK">粤语</option><option value="en-US">美式英语</option>
+</select></div>
+<label for="text">MiniMax · speech-2.8-turbo</label><textarea id="text" maxlength="200" rows="3">妈妈带我去博物馆，我们一起看看这件展品吧。</textarea><button id="live" class="primary">实时试读</button> <button id="speak">整句合成</button><button id="back" hidden>返回视频驱动</button><output id="voiceStatus" aria-live="polite"></output></section>
 <section id="trackingPanel"><h3>跟踪信息</h3><dl id="stats"></dl><form id="follow"><fieldset class="pose-mode">
 <legend>三维嘴头姿</legend>
 <label><input type="radio" name="pose" value="reference" checked>跟随参考视频</label>
@@ -42,7 +46,7 @@
 <label><input type="radio" name="pose" value="none">不跟随</label>
 </fieldset></form></section><section><details><summary>发音教材</summary>
 <p><a href="https://www.tup.tsinghua.edu.cn/upload/books/yz/073508-01.pdf" target="_blank" rel="noopener">普通话 · 《普通话教程》</a></p>
-<p><a href="https://hkupress.hku.hk/index.php?route=product/product&amp;product_id=681" target="_blank" rel="noopener">粤语 · 《跟我說廣東話》</a></p>
+<p><a href="https://hkupress.hku.hk/talk_to_me_in_cantonese" target="_blank" rel="noopener">粤语 · 《跟我說廣東話》</a></p>
 <p><a href="https://iastate.pressbooks.pub/oralcommunication/" target="_blank" rel="noopener" title="Oral Communication for Non-Native Speakers of English">英语 · 《英语口语交际》</a></p></details></section>
 
 </aside></main>

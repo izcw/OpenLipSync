@@ -1,6 +1,5 @@
-"""Estimate tongue gestures from Mandarin pronunciation and the actual speech stream."""
-import ctypes as ct
-import io
+"""Estimate tongue gestures from pronunciation and the actual speech stream."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -80,53 +79,23 @@ def gesture(phone):
     return NEUTRAL
 
 
-def synth_reference(text, language="cmn"):
-    # Isolate the native global callback. Relative data path also supports
-    # projects with non-ASCII Windows paths and concurrent speech sessions.
-    class Identifier(ct.Union):
-        _fields_ = [('name', ct.c_void_p), ('phone', ct.c_char * 8)]
+def phonemes(text, language):
+    # Only the worker loads the DLL. Its global callback is unsafe to share
+    # between requests. Keep the signal processing in this warm process.
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(HERE / "phoneme_worker.py"), language],
+        cwd=HERE / ".deps/espeakng_loader", input=text.encode(),
+        capture_output=True, timeout=15, check=True)
+    header, _, pcm = result.stdout.partition(b"\n")
+    rate, starts, phones = json.loads(header)
+    if not pcm or len(pcm) % 2 or rate <= 0 or len(starts) != len(phones):
+        raise ValueError("发音参考数据无效。")
+    return pcm, rate, starts, phones
 
-    class Event(ct.Structure):
-        _fields_ = [('kind', ct.c_int), ('uid', ct.c_uint), ('pos', ct.c_int),
-                    ('length', ct.c_int), ('ms', ct.c_int), ('sample', ct.c_int),
-                    ('user', ct.c_void_p), ('id', Identifier)]
 
-    dll = ct.CDLL(str(Path('espeak-ng.dll').resolve()))
-    flags=1
-    if language=='yue' and text=='唔'.encode():
-        # Use the bilabial syllabic nasal in the isolated teaching example.
-        text=b'[[m-]]'
-        flags|=0x100
-    if language=='cmn-eh':
-        # 欸 is polyphonic. Request the isolated open-mid front vowel for its teaching card.
-        language='cmn'
-        text=b'[[E]]'
-        flags|=0x100
-    rate = dll.espeak_Initialize(2, 0, b'.', 3)
-    if rate <= 0 or dll.espeak_SetVoiceByName(language.encode('ascii')) != 0:
-        raise RuntimeError(f'发音词典加载失败 {language}')
-    starts, phones, chunks = [], [], []
-
-    @ct.CFUNCTYPE(ct.c_int, ct.POINTER(ct.c_short), ct.c_int, ct.POINTER(Event))
-    def receive(samples, count, events):
-        if samples and count:
-            chunks.append(ct.string_at(samples, count * 2))
-        i = 0
-        while events[i].kind:
-            event = events[i]
-            if event.kind == 7:
-                starts.append(event.ms)
-                phones.append(event.id.phone.decode('utf8', 'replace'))
-            i += 1
-        return 0
-
-    dll.espeak_SetSynthCallback(receive)
-    if dll.espeak_Synth(text, len(text) + 1, 0, 1, 0, flags, None, None):
-        raise RuntimeError('普通话发音参考生成失败。')
-    packed = io.BytesIO()
-    pcm=np.frombuffer(b''.join(chunks), '<i2')
+def targets_for(language, starts, phones, duration_ms):
     times, poses, lips = [0], [NEUTRAL], [REST_LIPS]
-    for start,end,phone in zip(starts,starts[1:]+[len(pcm)*1000//rate],phones):
+    for start,end,phone in zip(starts,starts[1:]+[duration_ms],phones):
         if language in ('en-us','yue'):
             if language=='yue':
                 from cantonese import segments
@@ -160,8 +129,7 @@ def synth_reference(text, language="cmn"):
             times.append(start+round((end-start)*fraction))
             poses.append(gesture(part))
             lips.append(lip_goal(part))
-    np.savez(packed, pcm=pcm, starts=times, poses=poses, lips=lips, rate=rate)
-    sys.stdout.buffer.write(packed.getvalue())
+    return np.asarray(times), np.asarray(poses), np.asarray(lips)
 
 
 def features(frames):
@@ -189,35 +157,34 @@ class Pronunciation:
         from scipy.signal import resample_poly
         self.locale={'cmn':'zh-CN','cmn-eh':'zh-CN','en-us':'en-US','yue':'yue-HK'}[language]
 
-        path = HERE / '.deps/espeakng_loader'
-        raw = subprocess.run([sys.executable, __file__,language], cwd=path, input=text.encode(),
-                             capture_output=True, timeout=15, check=True)
-        with np.load(io.BytesIO(raw.stdout)) as guide:
-            self.pcm=guide['pcm'].astype('<i2').tobytes()
-            self.rate=int(guide['rate'])
-            pcm = resample_poly(guide['pcm'].astype(float), 16000, int(guide['rate']))
-            frames = np.pad(pcm, (0, (-len(pcm)) % 320)).reshape(-1, 320)
-            self.reference = features(frames)
-            indices = np.searchsorted(guide['starts'], np.arange(len(frames))*20+10, side='right')-1
-            targets = guide['poses'][indices]
-            lip_targets=guide['lips'][indices]
-            self.lips=np.column_stack([np.correlate(np.pad(col,2,mode='edge'),
-                [.07,.19,.46,.20,.08],mode='valid') for col in lip_targets.T])
-            if calibrated:
-                self.lips[:,0]=aperture_curve(self.lips[:,0],*APERTURE_GAINS[language])
-            # Adjacent consonant and vowel gestures overlap. The body begins
-            # its broader transition while the apex can still make contact.
-            self.poses = targets.copy()
-            for k,weights in enumerate(([.12,.74,.14], [.17,.60,.23],
-                                        [.10,.19,.38,.22,.11], [.18,.61,.21])):
-                half=len(weights)//2
-                padded=np.pad(targets[:,k],half,mode='edge')
-                self.poses[:,k]=np.correlate(padded,weights,mode='valid')
-            active = np.flatnonzero(self.reference[:, -1] > .16)
-            self.begin = int(active[0]) if len(active) else 0
-            self.end = int(active[-1]) if len(active) else len(frames)-1
-        self.cost = np.full(len(frames), np.inf)
-        self.cost[0] = 0
+        self.pcm, self.rate, starts, phones = phonemes(text, language)
+        samples = np.frombuffer(self.pcm, "<i2")
+        times, poses, lips = targets_for(language, starts, phones, len(samples)*1000//self.rate)
+        pcm = resample_poly(samples.astype(float), 16000, self.rate)
+        frames = np.pad(pcm, (0, (-len(pcm)) % 320)).reshape(-1, 320)
+        self.reference = features(frames)
+        indices = np.searchsorted(times, np.arange(len(frames))*20+10, side='right')-1
+        targets = poses[indices]
+        lip_targets=lips[indices]
+        self.lips=np.column_stack([np.correlate(np.pad(col,2,mode='edge'),
+            [.07,.19,.46,.20,.08],mode='valid') for col in lip_targets.T])
+        if calibrated:
+            self.lips[:,0]=aperture_curve(self.lips[:,0],*APERTURE_GAINS[language])
+        # Adjacent consonant and vowel gestures overlap. The body begins
+        # its broader transition while the apex can still make contact.
+        self.poses = targets.copy()
+        for k,weights in enumerate(([.12,.74,.14], [.17,.60,.23],
+                                    [.10,.19,.38,.22,.11], [.18,.61,.21])):
+            half=len(weights)//2
+            padded=np.pad(targets[:,k],half,mode='edge')
+            self.poses[:,k]=np.correlate(padded,weights,mode='valid')
+        active = np.flatnonzero(self.reference[:, -1] > .16)
+        self.begin = int(active[0]) if len(active) else 0
+        self.end = int(active[-1]) if len(active) else len(frames)-1
+        # Two sentinel entries allow the three transitions even at frame zero.
+        self._cost = np.full(len(frames) + 2, np.inf)
+        self._cost[2] = 0
+        self._indices = np.arange(len(frames))
         self.cursor = 0
         self.previous = np.array(NEUTRAL)
         self.elapsed = 0
@@ -244,18 +211,18 @@ class Pronunciation:
             self.elapsed += 1
             # Monotone online time-warp. Pause, advance or skip one reference
             # frame. Keep the live estimate within the recent pronunciation.
-            end = min(len(self.cost), self.cursor + 22)
+            end = min(len(self.reference), self.cursor + 22)
             start = max(0, self.cursor - 10)
-            prev = np.pad(self.cost, (2, 0), constant_values=np.inf)
-            idx = np.arange(start, end)
-            cost = np.minimum.reduce([prev[idx+2]+.075, prev[idx+1], prev[idx]+.10])
-            cost += np.sum((self.reference[idx] - feature)**2, axis=1)
+            prev = self._cost[start:end+2]
+            idx = self._indices[start:end]
+            cost = np.minimum(np.minimum(prev[2:] + .075, prev[1:-1]), prev[:-2] + .10)
+            cost += np.sum((self.reference[start:end] - feature)**2, axis=1)
             # Different voices can sustain the same vowel for very different
             # durations. A soft duration prior prevents locking onto one syllable.
             cost += .035*np.abs(idx-prior)
             best = int(idx[cost.argmin()])
-            self.cost.fill(np.inf)
-            self.cost[idx] = cost - cost.min()
+            prev[:2] = np.inf
+            prev[2:] = cost - cost.min()
             self.cursor = min(self.cursor+3, max(self.cursor, best))
             if cursors is not None:
                 cursors.append(self.cursor if feature[-1]>.1 else -1)
@@ -263,7 +230,3 @@ class Pronunciation:
             self.previous = .48*self.previous + .52*np.asarray(target)
             output.append(self.previous.round(3).tolist())
         return output
-
-
-if __name__ == '__main__':
-    synth_reference(sys.stdin.buffer.read(),sys.argv[1] if len(sys.argv)>1 else 'cmn')

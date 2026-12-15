@@ -7,7 +7,15 @@ import { chromium } from 'playwright-core';
 import path from 'node:path';
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
-const out = path.resolve(process.cwd(), '../../output/口型网格实验/验收');
+const locale = process.argv.find((value) => value.startsWith('--lang='))?.slice(7) ?? 'zh-CN';
+const scripts: Record<string, string> = {
+  'zh-CN': '请仔细欣赏，这是展厅里的瓷器。',
+  'yue-HK': '歡迎嚟到展廳，睇吓呢件展品。',
+  'en-US': 'Welcome to the gallery.',
+};
+if (!Object.hasOwn(scripts, locale)) throw Error('Unsupported language');
+const out = path.resolve(process.cwd(), '../../output/口型网格实验/验收/realtime', locale);
+fs.mkdirSync(out, { recursive: true });
 (async () => {
   const browser = await chromium.launch({
     channel: 'chrome',
@@ -89,17 +97,18 @@ const out = path.resolve(process.cwd(), '../../output/口型网格实验/验收'
     await page.locator('#cutaway').uncheck();
     let voice;
     if (process.argv.includes('--speech')) {
-      await page.locator('#text').fill('请仔细欣赏，这是展厅里的瓷器。');
+      await page.locator('#voiceLanguage').selectOption(locale);
+      await page.locator('#text').fill(scripts[locale]);
       await page.locator('#live').click();
       await page.waitForFunction(
         () =>
           document.querySelector<HTMLButtonElement>('#live')!.dataset.measurement ||
-          document.querySelector('#state.error'),
+          document.querySelector('#voiceStatus.error'),
         null,
         { timeout: 100000 },
       );
       const measured = await page.locator('#live').getAttribute('data-measurement');
-      assert.ok(measured, await page.locator('#state').innerText());
+      assert.ok(measured, await page.locator('#voiceStatus').innerText());
       voice = JSON.parse(measured);
       assert.ok(voice.blocks > 1);
       await page.waitForFunction(
@@ -111,7 +120,9 @@ const out = path.resolve(process.cwd(), '../../output/口型网格实验/验收'
       voice.firstVisibleOpeningMs = Number(await page.locator('#firstOpen').getAttribute('data-ms'));
       if (process.argv.includes('--capture')) {
         await page.waitForFunction(
-          (end) => Number(document.querySelector<HTMLElement>('#clock')!.dataset.seconds) >= end - 0.01,
+          (end) =>
+            document.querySelector('#live[aria-pressed=false]') !== null ||
+            Number(document.querySelector<HTMLElement>('#clock')!.dataset.seconds) >= end - 0.01,
           voice.duration,
         );
         const video = await page.evaluate(() => {
@@ -120,13 +131,13 @@ const out = path.resolve(process.cwd(), '../../output/口型网格实验/验收'
         });
         fs.writeFileSync(path.join(out, '阿央-实时语音驱动.webm'), Buffer.from(video, 'base64'));
       }
-      await page.locator('#back').click();
+      await page.locator('#live[aria-pressed=false]').waitFor();
       await page.waitForFunction(() =>
         document.querySelector<HTMLElement>('#sourceLabel')!.textContent.includes('有声参考样片'),
       );
     }
     assert.deepEqual(errors, []);
-    const result = { viewport: [1550, 930], renderer, readings, voice };
+    const result = { locale, viewport: [1550, 930], renderer, readings, voice };
     fs.writeFileSync(path.join(out, '实时播放测量.json'), JSON.stringify(result, null, 2));
     console.log(JSON.stringify(result));
   } finally {

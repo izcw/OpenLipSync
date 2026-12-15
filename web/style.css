@@ -206,6 +206,13 @@ aside section:last-child summary{color:var(--ink)}
 aside #live,#play{background:white;color:black;border-color:white}
 aside #live:hover,#play:hover{background:var(--cyan);border-color:var(--cyan)}
 #voicePanel,#trackingPanel{padding:18px}
+.voice-title{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px}
+.voice-title h3{margin:0}
+#voiceLanguage{font-size:12px;border-radius:20px;width:auto;padding:5px 8px}
+#voiceStatus:empty{display:none}
+#voiceStatus{margin:8px 0 0;line-height:1.5;font-variant-numeric:tabular-nums}
+#voiceStatus.error{color:#ffaca0}
+aside #live[aria-pressed=true]{color:var(--cyan);border-color:var(--cyan);background:var(--soft)}
 #rates>div{background:#19191a}
 .practice h2::before{display:none}
 .practice .language-tabs{background:#090909}

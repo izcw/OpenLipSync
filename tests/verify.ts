@@ -1296,7 +1296,7 @@ fs.mkdirSync(out, { recursive: true });
       await page.locator('#speak').click();
       await page.waitForFunction(
         () =>
-          document.querySelector('#state.error') ||
+          document.querySelector('#voiceStatus.error') ||
           !document.querySelector<HTMLButtonElement>('#back')!.hidden,
         null,
         { timeout: 100000 },

@@ -419,14 +419,44 @@ def reference_tongue(body:ReferenceTranscript):
     return {'stepMs':20,'poses':poses}
 
 
+def _version(path):
+    stat = path.stat()
+    return stat.st_size, stat.st_mtime_ns
+
+
+@lru_cache(maxsize=6)
+def _read_fit(folder, versions):
+    # Cache only the immutable fit, never a transcript, PCM or a live alignment.
+    # The filenames can stay the same when a speaker is recalibrated.
+    reference = json.loads((folder / 'track.json').read_bytes())
+    if not reference.get('hasAudio') or sum(f is not None for f in reference['frames']) < 12:
+        raise HTTPException(400, '当前参考缺少有效语音或人脸帧。')
+    path = folder / 'speech-fit.npz'
+    if not path.exists():
+        with LOCK:
+            if not path.exists():
+                save_fit(folder, reference, (folder / 'audio.pcm').read_bytes())
+    with np.load(path, allow_pickle=False) as data:
+        fit = dict(data)
+    for value in fit.values():
+        value.flags.writeable = False
+    return fit
+
+
+def speech_fit(folder):
+    try:
+        fit = folder / 'speech-fit.npz'
+        return _read_fit(folder, (_version(folder / 'track.json'), _version(folder / 'audio.pcm'),
+                                  _version(fit) if fit.is_file() else None))
+    except FileNotFoundError as exc:
+        raise HTTPException(400, '请先选择有声参考视频。') from exc
+    except ValueError as exc:
+        raise HTTPException(422, '有声参考中的有效唇形不足。') from exc
+
+
 @app.post('/api/speech')
 def speech(body:Speech):
     folder=resource(body.reference)
-    if not (folder/'audio.pcm').exists():
-        raise HTTPException(400,'请先选择有声参考视频。')
-    reference=json.loads((folder/'track.json').read_text())
-    if not reference['hasAudio'] or sum(f is not None for f in reference['frames'])<12:
-        raise HTTPException(400,'当前素材缺少足够的语音或人脸帧。')
     text=body.text.strip()
     if not text:
         raise HTTPException(400,'试读内容为空。')
@@ -443,7 +473,7 @@ def speech(body:Speech):
                 temp.write_text(json.dumps(motion,separators=(',',':')),encoding='utf8')
                 temp.replace(cached)
             return {'id':key}
-        return synthesize(folder,reference,text,key,body.language)
+        return synthesize(speech_fit(folder),text,key,body.language)
 
 
 def align_tongue(motion,pronunciation,pcm):
@@ -462,13 +492,10 @@ def align_speech_frames(frames,pronunciation,pcm,*,complete=False):
             frame['guideGap']=frame['guideLips'][0]
 
 
-def synthesize(folder,reference,text,key,language):
+def synthesize(fitted,text,key,language):
     if not KEY:
         raise HTTPException(503,'MiniMax 凭据未配置。')
     try:
-        with LOCK:
-            if not (folder/'speech-fit.npz').exists():
-                save_fit(folder,reference,(folder/'audio.pcm').read_bytes())
         phonetics,voice,boost=VOICES[language]
         pronunciation=Pronunciation(text,phonetics)
         response=requests.post('https://api.minimax.cn/v1/t2a_v2',
@@ -487,8 +514,7 @@ def synthesize(folder,reference,text,key,language):
             stage.mkdir()
             (stage/'speech.mp3').write_bytes(audio)
             pcm=ff(['-i',stage/'speech.mp3','-ar','16000','-ac','1','-f','s16le','pipe:1'])
-            with np.load(folder/'speech-fit.npz',allow_pickle=False) as fitted:
-                motion=predict(pcm,fitted,20)
+            motion=predict(pcm,fitted,20)
             align_tongue(motion,pronunciation,pcm)
             (stage/'track.json').write_text(json.dumps(motion,separators=(',',':')))
             stage.rename(STORE/key)
@@ -499,79 +525,114 @@ def synthesize(folder,reference,text,key,language):
         raise HTTPException(502,'语音合成或解码失败，请检查网络、额度和凭据。') from e
 
 
-@app.post('/api/speech-stream')
-async def speech_stream(body:Speech):
-    folder=resource(body.reference)
-    if not KEY:
-        raise HTTPException(503,'MiniMax 凭据未配置。')
-    if not body.text.strip() or not (folder/'audio.pcm').is_file():
-        raise HTTPException(400,'请输入试读内容并选择有声参考。')
-    reference=json.loads((folder/'track.json').read_text())
-    if not reference['hasAudio'] or sum(f is not None for f in reference['frames'])<12:
-        raise HTTPException(400,'当前参考缺少有效语音或人脸帧。')
-    def prepare():
-        with LOCK:
-            if not (folder/'speech-fit.npz').exists():
-                save_fit(folder,reference,(folder/'audio.pcm').read_bytes())
-            with np.load(folder/'speech-fit.npz',allow_pickle=False) as fit:
-                return dict(fit)
-    try:
-        fitted,pronunciation=await asyncio.gather(asyncio.to_thread(prepare),
-                                                  asyncio.to_thread(Pronunciation,body.text.strip(),VOICES[body.language][0]))
-    except (FileNotFoundError,subprocess.SubprocessError) as e:
-        raise HTTPException(503,'普通话音素词典加载失败，请检查实验依赖。') from e
-    except ValueError as e:
-        raise HTTPException(422,'有声参考中的有效唇形不足。') from e
-    def line(data):
-        return json.dumps(data,separators=(',',':'))+'\n'
-    async def packets():
-        proc=None
-        try:
-            proc=await asyncio.create_subprocess_exec('node',str(HERE/'scripts/bidi.mts'),
-                stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
-                env={**os.environ,'MINIMAX_API_KEY':KEY,'RIG_VOICE':VOICES[body.language][1],'RIG_BOOST':VOICES[body.language][2]},creationflags=subprocess.CREATE_NO_WINDOW,
-                limit=8*1024*1024)
-            proc.stdin.write((json.dumps({'text':body.text.strip()})+'\n').encode())
-            await proc.stdin.drain()
-            yield line({'neutral':fitted['neutral'].tolist()})
-            pcm=bytearray()
-            sent=0
-            packet_size=3840
-            while True:
-                raw=await asyncio.wait_for(proc.stdout.readline(),30)
-                if not raw: raise ValueError('音频流提前结束。')
-                event=json.loads(raw)
-                if 'error' in event: raise ValueError('MiniMax 流式语音请求失败。')
-                pcm.extend(base64.b64decode(event.get('pcm','')))
-                done=event.get('done')
-                # Retain two seconds of recurrent context and 240 ms of right context.
-                while len(pcm)-sent>=packet_size+7680 or (done and sent<len(pcm)):
-                    end=min(len(pcm),sent+packet_size)
-                    start=max(0,sent-64000)
-                    window=bytes(pcm[start:min(len(pcm),end+7680)])
-                    motion=await asyncio.to_thread(predict,window,fitted,20)
-                    offset=(sent-start)//640
-                    count=(end-sent+639)//640
-                    frames=motion['frames'][offset:offset+count]
-                    align_speech_frames(frames,pronunciation,pcm[sent:end])
-                    yield line({'start':sent//2,'pcm':base64.b64encode(pcm[sent:end]).decode(),
-                                'stepMs':20,'frames':frames})
-                    sent=end
-                    packet_size=7680
-                if done:
-                    if not sent:raise ValueError('语音服务返回空音频。')
-                    yield line({'done':True})
+# 16 kHz, mono PCM16. The LSTM needs two seconds of history and 240 ms
+# of lookahead. Packet boundaries never change its 40 ms phase.
+PCM_FRAME = 640  # 20 ms
+HISTORY = PCM_FRAME * 100
+LOOKAHEAD = PCM_FRAME * 12
+
+
+def predict_packet(window, offset, count, fitted, guide):
+    motion = predict(window, fitted, 20, frame_start=offset // PCM_FRAME,
+                     frame_count=(count + PCM_FRAME - 1) // PCM_FRAME)
+    frames = motion['frames']
+    align_speech_frames(frames, guide, window[offset:offset+count])
+    return frames
+
+
+async def audio_blocks(reader, fitted, guide):
+    pcm = bytearray()
+    sent = 0
+    while True:
+        raw = await asyncio.wait_for(reader.readline(), 30)
+        if not raw:
+            raise ValueError('音频流提前结束。')
+        event = json.loads(raw)
+        if 'error' in event:
+            raise ValueError('MiniMax 流式语音请求失败。')
+        pcm.extend(base64.b64decode(event.get('pcm', ''), validate=True))
+        done = event.get('done')
+        if done and len(pcm) % 2:
+            raise ValueError('音频样本不完整。')
+        # Start at 80 ms when data is scarce. Coalesce faster producers into
+        # 240 ms blocks to amortize inference without delaying a ready onset.
+        while sent < len(pcm):
+            available = len(pcm) - sent
+            if not done:
+                available -= LOOKAHEAD
+                if available < PCM_FRAME * (4 if not sent else 6):
                     break
-        except (ValueError,OSError,TimeoutError) as e:
-            yield line({'error':str(e) if isinstance(e,ValueError) else '语音流连接失败或超时。'})
-        finally:
-            if proc:
-                if proc.returncode is None:
-                    try:proc.kill()
-                    except ProcessLookupError:pass
-                await proc.wait()
-    return StreamingResponse(packets(),media_type='application/x-ndjson',
-                             headers={'Cache-Control':'no-store','X-Accel-Buffering':'no'})
+                available -= available % (2 * PCM_FRAME)
+            count = min(available, PCM_FRAME * (6 if not sent else 12))
+            end = sent + count
+            start = max(0, sent - HISTORY)
+            window = bytes(pcm[start:end + LOOKAHEAD])
+            frames = await asyncio.to_thread(predict_packet, window, sent - start, count, fitted, guide)
+            yield {'start': sent // 2, 'pcm': base64.b64encode(pcm[sent:end]).decode(),
+                   'stepMs': 20, 'frames': frames}
+            sent = end
+        if done:
+            if not sent:
+                raise ValueError('语音服务返回空音频。')
+            yield {'done': True}
+            return
+
+
+async def open_bridge(language):
+    return await asyncio.create_subprocess_exec(
+        'node', str(HERE / 'scripts/bidi.mts'),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        env={**os.environ, 'MINIMAX_API_KEY': KEY, 'RIG_VOICE': VOICES[language][1],
+             'RIG_BOOST': VOICES[language][2]},
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), limit=8 * 1024 * 1024)
+
+
+async def stream_packets(text, language, fitted):
+    def line(data):
+        return json.dumps(data, separators=(',', ':')) + '\n'
+
+    proc = None
+    # Start the dictionary and the authenticated handshake in parallel. Only
+    # submit text once both preparations succeed.
+    pending = asyncio.create_task(asyncio.to_thread(Pronunciation, text, VOICES[language][0]))
+    try:
+        proc = await open_bridge(language)
+        guide = await pending
+        proc.stdin.write(line({'text': text}).encode())
+        await proc.stdin.drain()
+        yield line({'neutral': fitted['neutral'].tolist()})
+        async for packet in audio_blocks(proc.stdout, fitted, guide):
+            yield line(packet)
+    except (FileNotFoundError, subprocess.SubprocessError):
+        yield line({'error': '发音词典或语音桥接程序加载失败，请检查实验依赖。'})
+    except (ValueError, OSError, TimeoutError) as exc:
+        yield line({'error': str(exc) if isinstance(exc, ValueError) else '语音流连接失败或超时。'})
+    finally:
+        # A disconnect may cancel every following await. Signal the child first.
+        if proc and proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+        if not pending.done():
+            pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        if proc:
+            await proc.wait()
+
+
+@app.post('/api/speech-stream')
+async def speech_stream(body: Speech):
+    folder = resource(body.reference)
+    if not KEY:
+        raise HTTPException(503, 'MiniMax 凭据未配置。')
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, '请输入试读内容并选择有声参考。')
+    fitted = await asyncio.to_thread(speech_fit, folder)
+    return StreamingResponse(stream_packets(text, body.language, fitted),
+                             media_type='application/x-ndjson',
+                             headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
 
 
 WEB = HERE / 'dist/web'

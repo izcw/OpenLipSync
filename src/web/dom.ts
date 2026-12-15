@@ -17,6 +17,8 @@ type Elements = {
   enTab: HTMLElementTagNameMap['button'];
   yueTab: HTMLElementTagNameMap['button'];
   live: HTMLElementTagNameMap['button'];
+  voiceLanguage: HTMLSelectElement;
+  voiceStatus: HTMLOutputElement;
   speak: HTMLElementTagNameMap['button'];
   back: HTMLElementTagNameMap['button'];
   trace: HTMLElementTagNameMap['input'];
