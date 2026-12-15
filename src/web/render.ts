@@ -164,35 +164,41 @@ export function stage(
     // The vestibule extends inward from the actual wet line. Its side walls
     // narrow behind the commissures before joining the buccal mucosa.
     const center = project([0, 0, 0]);
-    const axes = [
+    const [ax, ay, az] = [
       [1, 0, 0],
       [0, 1, 0],
       [0, 0, 1],
     ].map((p) => diff(project(p), center));
     const attachment = renderer === mesh ? throatRing * N : 0;
     for (let i = 0; i < N; i++) {
-      const [x, y] = liningArc[i],
-        edge = diff(curve(lips, i, 20), origin).map((v) => v / span);
-      for (let j = 0; j <= liningSteps; j++) {
+      const [x, y] = liningArc[i];
+      const edge = curve(lips, i, 20);
+      const ex = (edge[0] - origin[0]) / span,
+        ey = (edge[1] - origin[1]) / span,
+        ez = (edge[2] - origin[2]) / span;
+      // Ring zero shares the boundary. The front view keeps the projected
+      // depth while the section view follows the inner throat ring exactly.
+      const base = (attachment + i) * 7;
+      const start = i * 7;
+      lining[start] = boundary[base];
+      lining[start + 1] = boundary[base + 1];
+      lining[start + 2] = attachment ? boundary[base + 2] : center[2] + ax[2] * ex + ay[2] * ey + az[2] * ez;
+      lining[start + 6] = liningRings[0].tone;
+      for (let j = 1; j <= liningSteps; j++) {
         const { t, z, flare, radius, cheekWidth, tone } = liningRings[j];
-        const lx = edge[0] + (cheekWidth * x * radius - edge[0]) * flare;
-        const ly = edge[1] + (0.045 + (y < 0 ? 0.31 : 0.3 + gap * (1 - t)) * y * radius - edge[1]) * flare;
-        const lz = edge[2] + z;
+        const lx = ex + (cheekWidth * x * radius - ex) * flare;
+        const ly = ey + (0.045 + (y < 0 ? 0.31 : 0.3 + gap * (1 - t)) * y * radius - ey) * flare;
+        const lz = ez + z;
         const k = (j * N + i) * 7;
-        // Attach the vestibule partway around the rounded inner lip.
-        for (let d = 0; d < 3; d++) {
-          const attach = j === 0 && (attachment || d < 2);
-          lining[k + d] = attach
-            ? boundary[(attachment + i) * 7 + d]
-            : center[d] + axes[0][d] * lx + axes[1][d] * ly + axes[2][d] * lz;
-        }
+        lining[k] = center[0] + ax[0] * lx + ay[0] * ly + az[0] * lz;
+        lining[k + 1] = center[1] + ax[1] * lx + ay[1] * ly + az[1] * lz;
+        lining[k + 2] = center[2] + ax[2] * lx + ay[2] * ly + az[2] * lz;
         lining[k + 6] = tone;
       }
       // The first nominal depth can lie in front of a pursed lip. Ease
       // from the shared ring into the cheek instead of folding back on it.
       if (attachment) {
-        const start = i * 7,
-          stride = N * 7;
+        const stride = N * 7;
         for (let d = 0; d < 3; d++) {
           const a = lining[start + d],
             b = lining[start + 2 * stride + d];

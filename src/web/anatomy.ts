@@ -273,24 +273,41 @@ const crownBins = Array.from({ length: 2 }, () =>
   Array.from({ length: 64 }, () => [Infinity, -Infinity, Infinity]),
 );
 const crownBin = (x: number) => Math.min(63, Math.floor(Math.abs(x) * 112));
-export function crownLimit(x: number, y: number, sin: number, cos: number) {
-  const i = crownBin(x);
-  let limit = Infinity;
-  for (let arch = 0; arch < 2; arch++) {
-    const [top, bottom, front] = crownBins[arch][i];
-    if (!Number.isFinite(front)) continue;
-    let lo = top,
-      hi = bottom,
-      z = front;
-    if (arch) {
-      lo = (top + 0.05) * cos - (front - 0.78) * sin - 0.05;
-      hi = (bottom + 0.05) * cos - (front - 0.78) * sin - 0.05;
-      z = (top + 0.05) * sin + (front - 0.78) * cos + 0.78;
+// For a single jaw angle thousands of lip vertices touch the same 64
+// sections. Keep one envelope per loaded anatomy, not one per pose or frame.
+// Doubles preserve the precision of the original collision calculation.
+const crownEnvelope = new Float64Array(64 * 6);
+let lastSin = NaN,
+  lastCos = NaN;
+function updateCrownEnvelope(sin: number, cos: number) {
+  lastSin = sin;
+  lastCos = cos;
+  for (let i = 0; i < 64; i++) {
+    const base = i * 6;
+    const [upperLo, upperHi, upperZ] = crownBins[0][i];
+    const [top, bottom, front] = crownBins[1][i];
+    crownEnvelope[base] = upperLo;
+    crownEnvelope[base + 1] = upperHi;
+    crownEnvelope[base + 2] = upperZ;
+    if (!Number.isFinite(front)) {
+      crownEnvelope[base + 3] = Infinity;
+      crownEnvelope[base + 4] = -Infinity;
+      crownEnvelope[base + 5] = Infinity;
+      continue;
     }
-    const outside = Math.max(lo - y, y - hi, 0);
-    if (outside < 0.05) limit = Math.min(limit, z - 0.003 + outside * outside * 75);
+    crownEnvelope[base + 3] = (top + 0.05) * cos - (front - 0.78) * sin - 0.05;
+    crownEnvelope[base + 4] = (bottom + 0.05) * cos - (front - 0.78) * sin - 0.05;
+    crownEnvelope[base + 5] = (top + 0.05) * sin + (front - 0.78) * cos + 0.78;
   }
-  return limit;
+}
+function archLimit(base: number, y: number) {
+  const outside = Math.max(crownEnvelope[base] - y, y - crownEnvelope[base + 1], 0);
+  return outside < 0.05 ? crownEnvelope[base + 2] - 0.003 + outside * outside * 75 : Infinity;
+}
+export function crownLimit(x: number, y: number, sin: number, cos: number) {
+  if (sin !== lastSin || cos !== lastCos) updateCrownEnvelope(sin, cos);
+  const base = crownBin(x) * 6;
+  return Math.min(archLimit(base, y), archLimit(base + 3, y));
 }
 // Landmarks on the actual rigid central incisor, in resting mouth widths.
 export let upperLabialFace: number[];

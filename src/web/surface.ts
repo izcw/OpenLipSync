@@ -340,6 +340,12 @@ function lipFullness(tissue: number, size: number, { lower, lobe }: (typeof colu
   return Math.min(tissue * (lower ? 0.24 : 0.21), 0.024 * size) * lobe;
 }
 
+// Preserve the rounding at each former Float32 vertex-buffer write.
+// Keeping the partial dot product in registers avoids three writes per axis.
+function projectAxis(o: number, x: number, y: number, z: number, ax: number, ay: number, az: number) {
+  return Math.fround(Math.fround(o + x * ax) + y * ay) + z * az;
+}
+
 // The actor uses the front rings only. Project directly to a two-float UV
 // buffer so changing video frames never allocate or upload the hidden shell.
 export function fillActorUV(out: Float32Array, sample: Portrait) {
@@ -347,30 +353,30 @@ export function fillActorUV(out: Float32Array, sample: Portrait) {
     project = (p: number[]) => uv(p, sample);
   const o = project([0, 0, 0]),
     axes = projectionAxes(project, o);
+  const ox = Math.fround(o[0]),
+    oy = Math.fround(o[1]);
+  const [axisX, axisY, axisZ] = axes;
   for (let i = 0; i < N; i++) {
     const inner = curve(sample.p, i, 20),
       outer = curve(sample.p, i, 0);
     const { side, vertical } = columns[i],
       margin = skinMargin(side, vertical, size, false);
     const fullness = lipFullness(lipThickness(inner, outer, size), size, columns[i]);
+    const dx = outer[0] - inner[0],
+      dy = outer[1] - inner[1],
+      dz = outer[2] - inner[2];
+    const mx = outer[0] + margin[0] - outer[0],
+      my = outer[1] + margin[1] - outer[1],
+      mz = outer[2] + margin[2] - outer[2];
     for (let j = 0; j <= LAYERS; j++) {
       const { skin, t, section } = ringProfile[j];
       // No lip motion, jaw collision or nasal relief in the source UV pass.
-      // Match the Float32 rounding of the full vertex projection at each axis.
-      const sx = skin
-        ? outer[0] + (outer[0] + margin[0] - outer[0]) * t
-        : inner[0] + (outer[0] - inner[0]) * t;
-      const sy = skin
-        ? outer[1] + (outer[1] + margin[1] - outer[1]) * t
-        : inner[1] + (outer[1] - inner[1]) * t;
-      const sz = skin
-        ? outer[2] + (outer[2] + margin[2] - outer[2]) * t
-        : inner[2] + (outer[2] - inner[2]) * t - section * fullness;
+      const sx = skin ? outer[0] + mx * t : inner[0] + dx * t;
+      const sy = skin ? outer[1] + my * t : inner[1] + dy * t;
+      const sz = skin ? outer[2] + mz * t : inner[2] + dz * t - section * fullness;
       const offset = (j * N + i) * 2;
-      for (let d = 0; d < 2; d++) {
-        const x = Math.fround(Math.fround(o[d]) + sx * axes[0][d]);
-        out[offset + d] = Math.fround(x + sy * axes[1][d]) + sz * axes[2][d];
-      }
+      out[offset] = projectAxis(ox, sx, sy, sz, axisX[0], axisY[0], axisZ[0]);
+      out[offset + 1] = projectAxis(oy, sx, sy, sz, axisX[1], axisY[1], axisZ[1]);
     }
   }
 }
@@ -400,7 +406,12 @@ export function fillSurface(
   const attachmentY = baseY + 0.06;
   const centerAttachment = nose?.profile ? nasalDepth(nose, 0, attachmentY) : 0;
   const upperLipDepth = (rest[5][2] - c[2]) / size;
-  const axes = projectionAxes(project, o);
+  const [axisX, axisY, axisZ] = projectionAxes(project, o);
+  const ox = Math.fround(o[0]),
+    oy = Math.fround(o[1]),
+    oz = Math.fround(o[2]);
+  const specimen = ringCount === totalRings;
+  const rollCrest = specimen && !textureUV;
   const jaw = diff(points[35], rest[35]),
     upper = diff(points[5], rest[5]);
   const portrait = ringCount === LAYERS + 1;
@@ -444,6 +455,21 @@ export function fillSurface(
       muscle[2] += size * cheek * (0.09 * expression[4 + sideIndex] - 0.13 * expression[9]);
     }
     for (let k = 0; k < 3; k++) muscle[k] = clip(muscle[k], -0.12 * size, 0.12 * size);
+    // One column spans the full profile. Motion, lip thickness and border
+    // vectors are constant across its rings.
+    const dx = outer[0] - inner[0],
+      dy = outer[1] - inner[1],
+      dz = outer[2] - inner[2];
+    const border = rim ? outer : base;
+    const mx = border[0] + margin[0] - outer[0],
+      my = border[1] + margin[1] - outer[1],
+      mz = base[2] + margin[2] - outer[2];
+    const mobilityY = 1 - 0.68 * Math.max(0, -vertical);
+    const rollY = vertical * Math.min(size * 0.02, 0.16 * Math.abs(dy)) * lipRoll;
+    const rollZ = size * 0.038 * lipRoll * rounding * lobe * lobe;
+    const shoulder = size * (lower ? 0.023 : 0.014) * lobe + rimRadius * 0.65;
+    const shadow = specimen ? (lower ? 0.39 : 0.3) : lower ? 0.21 : 0.28;
+    const seamLight = lipRoll ? 1 - (lower ? 0.39 : 0.3) * lipRoll * lobe : 0.85;
     for (let j = 0; j < ringCount; j++) {
       const {
         skin,
@@ -462,7 +488,7 @@ export function fillSurface(
       } = ringProfile[j];
       // The portrait samples the actor's own skin. Keep it opaque through
       // the active region and pin the nose base sooner than the lower jaw.
-      const mobility = portrait ? portraitSpread * (1 - 0.68 * Math.max(0, -vertical)) : spread;
+      const mobility = portrait ? portraitSpread * mobilityY : spread;
       // Interpolate between the moving vermilion and fixed skin border.
       // A second large displacement here can turn the annulus inside out
       // when the lower lip approaches the chin in an open vowel.
@@ -504,64 +530,45 @@ export function fillSurface(
         }
       }
       const offset = (j * N + i) * 7;
-      out[offset] = o[0];
-      out[offset + 1] = o[1];
-      out[offset + 2] = o[2];
-      let lipX = 0,
-        lipY = 0;
-      for (let k = 0; k < 3; k++) {
-        const border = rim && k < 2 ? outer[k] : base[k];
-        let v = skin
-          ? outer[k] + (border + margin[k] - outer[k]) * t + muscle[k] * mobility
-          : inner[k] + (outer[k] - inner[k]) * t;
-        if (!skin && ringCount === totalRings && !textureUV) {
-          // Carry the crest into the opening on both surfaces. The larger
-          // inner radius spreads the bend across the visible wet lip.
-          if (k === 1) v -= vertical * rimRadius * 0.32 * (1 - t) ** 2;
-          if (k === 0 && back) v -= side * rimRadius * section;
+      // Keep per-axis effects explicit. The dental constraint needs X and
+      // Y after lip roll, but before any texture-only remapping.
+      let x: number, y: number, z: number;
+      if (skin) {
+        x = outer[0] + mx * t + muscle[0] * mobility;
+        y = outer[1] + my * t + muscle[1] * mobility;
+        z = outer[2] + mz * t + muscle[2] * mobility;
+        if (nasalWeight) z += (c[2] + size * nasalZ - z) * nasalWeight;
+      } else {
+        x = inner[0] + dx * t;
+        y = inner[1] + dy * t;
+        z = inner[2] + dz * t;
+        if (rollCrest) {
+          y -= vertical * rimRadius * 0.32 * (1 - t) ** 2;
+          if (back) x -= side * rimRadius * section;
         }
-        if (!skin && lipRoll) {
-          // The in-plane roll must taper in the same coordinate as the
-          // contour interpolation, or the last lip rings overshoot the rim.
-          if (k === 1 && !back)
-            v +=
-              vertical *
-              Math.min(size * 0.02, 0.16 * Math.abs(outer[1] - inner[1])) *
-              lipRoll *
-              (4 * t * (1 - t)) *
-              lobe *
-              (0.5 + rounding) *
-              pad;
-          if (k === 2) v -= size * 0.038 * lipRoll * rounding * lobe * lobe * (1 - t);
+        if (lipRoll) {
+          // The in-plane roll must taper in the contour coordinate.
+          if (!back) y += rollY * (4 * t * (1 - t)) * lobe * (0.5 + rounding) * pad;
+          z -= rollZ * (1 - t);
         }
-        if (k === 2 && !skin) {
-          v += section * (back ? rearDepth : -fullness);
-          if (back && ringT < returnEnd) {
-            // Ease into the inner wall with a quarter-ellipse. Match the
-            // original depth at the shared vestibule ring.
-            v += (arc - section) * rearDepth * lobe;
-          }
-          // Round the visible shoulder of the lip before it turns inward.
-          if (ringCount === totalRings && !back && !textureUV)
-            v -= (size * (lower ? 0.023 : 0.014) * lobe + rimRadius * 0.65) * section * (1 - t) ** 2;
+        z += section * (back ? rearDepth : -fullness);
+        // Ease the inner lip into the vestibule with a quarter ellipse.
+        if (back && ringT < returnEnd) z += (arc - section) * rearDepth * lobe;
+        if (rollCrest && !back) z -= shoulder * section * (1 - t) ** 2;
+        if (dental) {
+          const lipX = (x - dental.origin[0]) / size;
+          const lipY = (y - dental.origin[1]) / size;
+          z = Math.min(z, dental.origin[2] + size * crownLimit(lipX, lipY, dental.sin, dental.cos));
         }
-        if (dental && !skin) {
-          if (k === 0) lipX = (v - dental.origin[0]) / size;
-          if (k === 1) lipY = (v - dental.origin[1]) / size;
-          if (k === 2)
-            v = Math.min(v, dental.origin[2] + size * crownLimit(lipX, lipY, dental.sin, dental.cos));
+        if (textureUV && rim) {
+          x = inner[0] + dx * strip;
+          y = inner[1] + dy * strip;
         }
-        if (k === 2 && nasalWeight) v += (c[2] + size * nasalZ - v) * nasalWeight;
-        if (textureUV && rim && !skin && k < 2) {
-          // Continue the same strip of vermilion over the crest into the mouth.
-          v = inner[k] + (outer[k] - inner[k]) * strip;
-        }
-        if (textureUV && k === 1) v += size * crop;
-        const axis = axes[k];
-        out[offset] += v * axis[0];
-        out[offset + 1] += v * axis[1];
-        out[offset + 2] += v * axis[2];
       }
+      if (textureUV) y += size * crop;
+      out[offset] = projectAxis(ox, x, y, z, axisX[0], axisY[0], axisZ[0]);
+      out[offset + 1] = projectAxis(oy, x, y, z, axisX[1], axisY[1], axisZ[1]);
+      out[offset + 2] = projectAxis(oz, x, y, z, axisX[2], axisY[2], axisZ[2]);
       if (material) {
         out[offset + 3] = material[(j * N + i) * 2];
         out[offset + 4] = material[(j * N + i) * 2 + 1];
@@ -569,13 +576,10 @@ export function fillSurface(
         // Both surfaces meet at the same value and tangent at the wet line.
         if (back) {
           out[offset + 5] = 1 - fade;
-          const seamLight = lipRoll ? 1 - (lower ? 0.39 : 0.3) * lipRoll * lobe : 0.85;
           out[offset + 6] = seamLight * (1 - 0.32 * fade);
         } else if (lipRoll && !skin) {
           // Light rolls over the lower lip and falls away into the wet line.
           // Both the light and the displacement fade out at the commissures.
-          const specimen = ringCount === totalRings;
-          const shadow = specimen ? (lower ? 0.39 : 0.3) : lower ? 0.21 : 0.28;
           const rollLight =
             (lower ? 0.14 : 0.055) * section * pad * (1 + 0.55 * rounding) -
             shadow * (1 - smoothStep(clip(ringT / (specimen ? 0.55 : 0.52), 0, 1)));

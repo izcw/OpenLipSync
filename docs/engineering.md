@@ -73,7 +73,7 @@ npm run preview
 
 ### 渲染回归测试
 
-`npm run test:sdk` 使用 Chrome 模拟 WebGL 上下文丢失和恢复，逐像素核对暂停与中断后的口型，分别测试模型和人物画布。工作台的 `test:playback` 还检查恢复时视频帧与头姿是否匹配。
+`npm run test:sdk` 在四个角度逐点对照人物贴图坐标与完整唇面投影，交替使用不同下颌角度检查牙齿遮挡是否串帧。测试还会使用 Chrome 模拟 WebGL 上下文丢失和恢复，逐像素核对暂停与中断后的口型，分别测试模型和人物画布。工作台的 `test:playback` 还检查恢复时视频帧与头姿是否匹配。
 
 工作台启动后，`node tests/verify-mesh.ts` 会读取 324 帧样片，直接从 WebGL 模板缓冲测量正面口裂，并用嘴宽归一化。`npm run test:playback` 会固定解码图像，用不同头姿逐帧更新人物。每档预热 8 帧、测量 100 帧，依次输出提交和同步读回的 P50、P95 毫秒数，以及两次回收后的数组缓冲区增量。读回会让显卡和 CPU 同步等待。实际播放帧率请用 `node scripts/realtime.ts` 测量。以上两项回归测试也在 `npm run test:lab` 内执行。
 
