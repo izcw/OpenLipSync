@@ -4,7 +4,7 @@
 
 OpenLipSync 是面向数字人的实时口型同步引擎。它从语音或参考视频中提取口型动作，通过三维口腔模型调整唇形、牙齿和舌头的位置，再按目标人物的头姿合成画面。
 
-<video src="https://github.com/user-attachments/assets/6fc98094-670e-4d3f-b699-a16f6c5d6dcd" controls muted playsinline preload="metadata" width="100%" aria-label="从左到右依次为动作参考、口型模型和合成预览"></video>
+https://github.com/user-attachments/assets/6fc98094-670e-4d3f-b699-a16f6c5d6dcd
 
 ## 特点
 
