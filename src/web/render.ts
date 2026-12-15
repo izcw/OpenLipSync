@@ -2250,7 +2250,11 @@ export function stage(
         }
         inspectionGap = resting && clearance === 0 ? 0 : hi;
       }
-      inspectionGap = jawFor(meshLips, meshGap, inspectionGap);
+      // Keep the prescribed gap for an interdental tip even if fitting the
+      // lower enamel band to a narrow lip opening would close it.
+      const forwardTip = smoothStep(clip((tongue[3] - 0.88) / 0.076, 0, 1));
+      const fittedJaw = jawFor(meshLips, meshGap, inspectionGap);
+      inspectionGap = fittedJaw + (inspectionGap - fittedJaw) * forwardTip;
       const contactAt = (gap: number) => {
         const angle = Math.atan(gap / 0.68);
         return { origin: mouthOrigin, sin: Math.sin(angle), cos: Math.cos(angle) };

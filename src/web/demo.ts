@@ -1,3 +1,4 @@
+import { alignDemo } from './timing.js';
 import type { Language } from './openlipsync.js';
 import type { Demo } from './types.js';
 // HanziGuru teaching clips are local to the non-commercial lab.
@@ -110,8 +111,7 @@ const hk: Record<string, string> = {
   si5: 'si5',
   si6: 'si6',
 };
-const clamp = (x: number) => Math.min(1, Math.max(0, x));
-const ease = (x: number) => clamp(x) ** 2 * (3 - 2 * clamp(x));
+export { articulate } from './articulation.js';
 const hints: Record<string, string> = {
   sh: '双齿接近，保留气流缝隙。舌尖上抬后收，双唇微拢，转入韵母时稍放松。',
   b: '先闭唇蓄气，下颌预备下移。双唇释放后，舌面降低，下牙随下颌打开。',
@@ -126,78 +126,17 @@ export async function prepareDemo(language: Language, key: string, demo: Demo) {
     const response = await fetch(path);
     if (!response.ok) return fallback;
     const buffer = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await response.arrayBuffer());
-    // Find audible onset and decay in 10 ms windows, preserving quiet fricatives.
-    const samples = buffer.getChannelData(0),
-      power: number[] = [];
-    for (let i = 0; i < samples.length; i += 160) {
-      let sum = 0;
-      for (let j = i; j < Math.min(i + 160, samples.length); j++) sum += samples[j] ** 2;
-      power.push(sum);
-    }
-    const peak = Math.max(...power),
-      active = (x: number) => x > peak * 0.001;
-    const first = power.findIndex(active),
-      last = power.findLastIndex(active);
-    if (last - first < 5) return fallback;
-    const start = Math.max(0, first - 4),
-      end = Math.min(power.length, last + 7);
-    const remap = (poses: number[][], neutral: number[]) =>
-      power.map((_, i) => {
-        const u = clamp((i - start) / Math.max(1, end - start));
-        const index = u * (poses.length - 1),
-          a = Math.floor(index),
-          b = Math.min(a + 1, poses.length - 1);
-        const gain = ease((i - start) / 4) * ease((end - i) / 6);
-        return poses[a].map((v, k) => neutral[k] + (v + (poses[b][k] - v) * (index - a) - neutral[k]) * gain);
-      });
-    // Anticipate rounded vowels and tongue placements by 20–40 ms.
-    // Do not anticipate jaw opening across plosive or lip closures.
-    const lead = (rows: number[][], channels: number[]) =>
-      rows.map((row, i) =>
-        row.map((value, k) => {
-          if (!channels.includes(k) || i <= start || i >= end - 4) return value;
-          const next = rows[i + 2][k],
-            future = rows[i + 4][k];
-          const weight = Math.min(1, Math.abs(future - value) * 6);
-          return value + weight * (0.24 * (next - value) + 0.12 * (future - value));
-        }),
-      );
+    const checked = language === 'yue-HK' && key.length > 1 && /[ptk]$/.test(key);
+    const motion = alignDemo(buffer.getChannelData(0), demo, checked);
+    if (!motion) return fallback;
     return {
       audio: path,
       hint: mandarin
         ? '教学录音 · ' + (hints[key] || demo.hint)
         : (language === 'en-US' ? '美式词典' : '粤语女声') + ' · ' + file + ' · ' + demo.hint,
-      lips: lead(remap(demo.lips, [0, 1, 0, 0]), [1, 2]),
-      tongue: lead(remap(demo.tongue, [0.08, 0.12, 0.13, 0.1]), [0, 1, 2]),
+      ...motion,
     };
   } catch {
     return fallback;
   }
-}
-
-// Gap is measured between the two central incisal edges in mouth widths.
-// A narrow tongue constriction can coexist with parted lips and near occlusion.
-export function articulate(language: Language, key: string, tongue: number[], lips: number[]) {
-  // Keep the narrow palatal opening without pulling the entire rim sideways.
-  if (language === 'zh-CN' && ['x', 'j', 'q', 'i'].includes(key)) {
-    const extension = Math.max(0, lips[1] - 1);
-    lips[1] = Math.min(1, lips[1]) + 0.028 * Math.tanh(extension / 0.08);
-    lips[0] *= 1 - 0.23 * ease(lips[0] / 0.08);
-  }
-  const [gap, , purse, contact] = lips;
-  const [tip, blade, , place] = tongue;
-  const active = ease(gap / 0.048);
-  const retro = language === 'zh-CN' && ['sh', 'zh', 'ch', 'r', '-i（后）'].includes(key);
-  const narrow = ease((Math.max(tip, blade) - 0.38) / 0.43) * (1 - ease((gap - 0.07) / 0.09));
-  const constriction = retro ? active : narrow;
-  if (retro) {
-    lips[2] += 0.014 * active;
-    lips[1] -= 0.018 * active;
-    tongue[0] = Math.min(0.97, tip + 0.045 * active);
-    tongue[3] = Math.max(-0.94, place - 0.035 * active);
-  }
-  const free = gap * (0.54 + 0.22 * ease(gap / 0.28)) + 0.15 * Math.max(0, purse);
-  const slit = 0.009 + 0.056 * gap;
-  const dental = free + (slit - free) * constriction;
-  lips[4] = Math.max(0, dental + (0.019 - dental) * contact);
 }

@@ -863,7 +863,10 @@ async function playExample(key: string) {
 function inspectedGesture(now: number) {
   const example = activeExample();
   if (!example) return {};
-  if (!voice.paused) setPhase((100 * voice.currentTime) / (voice.duration || example.tongue.length * 0.02));
+  if (!voice.paused)
+    setPhase(
+      (100 * voice.currentTime) / (voice.duration || (example.tongue.length * (example.stepMs ?? 20)) / 1000),
+    );
   const sample = (Number($('phase').value) / 100) * (example.tongue.length - 1),
     i = Math.floor(sample);
   const interpolate = (poses: number[][]) =>

@@ -765,6 +765,24 @@ export const tongueMotionGLSL = `
     }
     p.z=max(p.z,innerArch(p.x,.223));
     p.y=max(p.y,tongueRoof(p)+.003);
+    // A very forward, low tip (English th) passes between the incisal
+    // edges. All other constrictions stay behind the inner arch.
+    if(g.w>.88 && rest.z<.415){
+      float upper=${upperIncisalEdge[1].toFixed(8)};
+      vec2 lower=hinge(vec2(${centralEdges[1][1].toFixed(8)},${centralEdges[1][2].toFixed(8)}),angle);
+      float space=lower.x-upper;
+      float dental=smoothstep(.88,.956,g.w)*(1.-smoothstep(.39,.68,g.x))
+                  *smoothstep(.017,.043,space);
+      float core=(1.-smoothstep(.045,.167,abs(rest.x)))
+                *(1.-smoothstep(.267,.415,rest.z));
+      float advance=dental*core;
+      // Thin the tip before it reaches either crown. Keep a small margin
+      // from both cutting edges, even on the return to a sibilant.
+      float height=.5+.39*clamp((rest.y-.05)/.036,-1.,1.);
+      float slot=upper+.005+max(0.,space-.010)*height;
+      p.y=mix(p.y,slot,smoothstep(0.,.145,advance));
+      p.z-=.137*advance;
+    }
     return p;
   }
   vec3 articulate(vec3 rest,float angle,vec4 g){

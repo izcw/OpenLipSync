@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { preview } from 'vite';
+import { tongueClearance } from './tongue-clearance.ts';
 (async () => {
   const server = process.argv[2]
     ? null
@@ -57,6 +58,11 @@ import { preview } from 'vite';
       rejected: true,
       closed: true,
     });
+    const scan = await page.evaluate(tongueClearance);
+    console.log('Tongue/teeth clearance', scan);
+    assert.equal(scan.error, 0);
+    assert(scan.advanced > 0 && scan.closest > 0.004);
+    assert(scan.closed > 0.22 && scan.sibilant > 0.22);
     assert.deepEqual(errors, []);
     console.log('OpenLipSync static SDK passed', result);
   } finally {

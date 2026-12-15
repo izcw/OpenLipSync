@@ -33,6 +33,12 @@ def lip_goal(phone):
         return REST_LIPS
     if p=='f':
         return (.045,.99,0.,1.)
+    if p in ('ts.', 's.', 'ʐ', 'tʂ', 'ʂ'):
+        return (.049,.964,.027,0.)
+    if p in ('ɕ', 'tɕ'):
+        return (.046,1.026,-.004,0.)
+    if p in ('s','z','ts'):
+        return (.046,1.035,0.,0.)
     return (.055,1.,.008,0.)
 
 
@@ -93,20 +99,48 @@ def phonemes(text, language):
     return pcm, rate, starts, phones
 
 
-def targets_for(language, starts, phones, duration_ms):
+def phone_intervals(language, starts, phones, duration_ms):
+    """Give checked syllables an actual coda, even when it shares a silence timestamp."""
+    events = []
+    if not starts:
+        return events
+    for start, end, phone in zip(starts, starts[1:] + [duration_ms], phones, strict=True):
+        if language == 'yue' and phone in ('p', 't', 'k') and start == end and events:
+            a, _, vowel = events[-1]
+            start = max(a, start - min(48, round((start-a) * .26)))
+            events[-1] = (a, start, vowel)
+        events.append((start, end, phone))
+    return events
+
+
+def demo_landmarks(events):
+    """Syllable nuclei in the guide clock; the workbench matches recorded vowel onsets."""
+    phones = [(a, b, clean_phone(p).replace('ː', '')) for a, b, p in events if p and b > a]
+    nuclei = [(a, b) for a, b, p in phones if p and p[0] in 'aeiouyɑɐʌɔɛæɤɚəɜɪʊ']
+    return dict(vowels=nuclei, onset=phones[0][2] if phones else '',
+                coda=phones[-1][2] if phones else '')
+
+
+def targets_for(language, events):
     times, poses, lips = [0], [NEUTRAL], [REST_LIPS]
-    for start,end,phone in zip(starts,starts[1:]+[duration_ms],phones):
-        if language in ('en-us','yue'):
-            if language=='yue':
+    for index, (start, end, phone) in enumerate(events):
+        following = clean_phone(events[index+1][2]) if index+1 < len(events) else ''
+        # eSpeak emits a palatal glide before ü and Cantonese yu. The tongue
+        # can rise before voicing while the lips are already rounded.
+        if phone == 'j' and following.startswith('y') and language in ('cmn', 'yue'):
+            phone = 'yu' if language == 'yue' else 'y'
+        if language in ('en-us', 'yue'):
+            if language == 'yue':
                 from cantonese import segments
-                # eSpeak can report the unreleased coda and silence together.
-                if phone in ('p','t','k') and end==start:
-                    start=max(times[-1],start-35)
             else:
                 from american import segments
-            parts=segments(phone)
-            for i,(oral,lip) in enumerate(parts):
-                times.append(start+round((end-start)*i/len(parts)))
+            parts = segments(phone)
+            for i, (oral, lip) in enumerate(parts):
+                fraction = i / len(parts)
+                if i and len(parts) == 2:
+                    # Release affricates early and sustain the diphthong nucleus.
+                    fraction = .36 if clean_phone(phone) in ('tʃ', 'dʒ') else .63
+                times.append(start + round((end-start) * fraction))
                 poses.append(oral)
                 lips.append(lip)
             continue
@@ -159,7 +193,9 @@ class Pronunciation:
 
         self.pcm, self.rate, starts, phones = phonemes(text, language)
         samples = np.frombuffer(self.pcm, "<i2")
-        times, poses, lips = targets_for(language, starts, phones, len(samples)*1000//self.rate)
+        events = phone_intervals(language, starts, phones, len(samples)*1000//self.rate)
+        self.landmarks = demo_landmarks(events)
+        times, poses, lips = targets_for(language, events)
         pcm = resample_poly(samples.astype(float), 16000, self.rate)
         frames = np.pad(pcm, (0, (-len(pcm)) % 320)).reshape(-1, 320)
         self.reference = features(frames)

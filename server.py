@@ -283,7 +283,7 @@ def presenter_reference():
     return {}
 
 @app.get('/api/articulation/{key}')
-@lru_cache(maxsize=80)
+@lru_cache(maxsize=160)
 def articulation(key:str,language:Language="zh-CN"):
     english=language=="en-US"
     char=next((g[key] for g in american.GROUPS.values() if key in g),None) if english else INITIALS.get(key) or FINALS.get(key)
@@ -299,7 +299,8 @@ def articulation(key:str,language:Language="zh-CN"):
         wav.writeframes(guide.pcm)
     return {'hint':cantonese.hint(key) if language=='yue-HK' else american.HINTS.get(key,'') if english else articulation_hint(key),
             'audio':'data:audio/wav;base64,'+base64.b64encode(audio.getvalue()).decode('ascii'),
-            'tongue':guide.poses.tolist(), 'lips':guide.lips.tolist()}
+            'tongue':guide.poses.tolist(), 'lips':guide.lips.tolist(),
+            'stepMs':20, 'landmarks':guide.landmarks}
 
 
 def actor_profile(folder, src, webm):
@@ -466,7 +467,7 @@ def speech(body:Speech):
         cached=STORE/key/'track.json'
         if cached.exists():
             motion=json.loads(cached.read_text(encoding='utf8'))
-            if motion.get('tongueVersion')!=5:
+            if motion.get('tongueVersion')!=6:
                 pcm=ff(['-i',cached.parent/'speech.mp3','-ar','16000','-ac','1','-f','s16le','pipe:1'])
                 align_tongue(motion,Pronunciation(text,VOICES[body.language][0]),pcm)
                 temp=cached.with_suffix('.tongue.tmp')
@@ -478,7 +479,7 @@ def speech(body:Speech):
 
 def align_tongue(motion,pronunciation,pcm):
     align_speech_frames(motion['frames'],pronunciation,pcm,complete=True)
-    motion['tongueVersion']=5
+    motion['tongueVersion']=6
 
 
 def align_speech_frames(frames,pronunciation,pcm,*,complete=False):

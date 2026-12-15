@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Frame, Track } from '../../src/web/openlipsync.ts';
 import { lastFrame, sampleSpeech } from '../../src/web/profile.ts';
-import { articulate } from '../../src/web/demo.ts';
+import { articulate } from '../../src/web/articulation.ts';
 
 function sample(gap: number): Frame {
   return {

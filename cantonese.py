@@ -22,6 +22,9 @@ def segments(phone):
               'c':'ts','z':'ts','g':'k','gw':'k','kw':'k','j':'i'}.get(key,key)
         lips={'a':(.21,1.,0.,0.),'oe':(.18,.79,.08,0.),'eo':(.12,.84,.065,0.),
               'gw':(.07,.77,.08,0.),'kw':(.07,.77,.08,0.)}.get(key,lip_goal(item))
+        if item == 'ŋ' and parts:
+            previous = parts[-1][1]
+            lips = (.061, 1 + .45 * (previous[1] - 1), .38 * previous[2], 0.)
         parts.append((gesture(item),lips))
     return parts or [(gesture(''),REST_LIPS)]
 

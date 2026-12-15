@@ -39,4 +39,5 @@ export interface Demo {
   hint: string;
   audio: string;
   stepMs?: number;
+  landmarks?: { vowels: [number, number][]; onset: string; coda: string };
 }
