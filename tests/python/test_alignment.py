@@ -75,6 +75,56 @@ class AlignmentTests(unittest.TestCase):
         self.assertTrue((np.diff(np.r_[early, late]) >= 0).all())
         self.assertGreater(late[-1], before)
 
+    def test_streaming_waits_during_pause_inside_one_packet(self):
+        a, i, pause = syllable(480, 12), syllable(1300, 12), syllable(0, 8)
+        # The guide has no pause here. Its next quiet stretch is past both vowels.
+        clock = SpeechClock(np.r_[a, i, pause], [(0, 240, 'a'), (240, 480, 'i')], [0, 1], '阿姨')
+        route, _ = clock.align(acoustic_features(np.r_[a, pause, i]), 32)
+        self.assertTrue((route[:12] < 12).all())
+        self.assertTrue((route[12:20] == -1).all())
+        self.assertTrue(((route[20:] >= 12) & (route[20:] < 24)).all())
+        self.assertLessEqual(route[20] - route[11], 2)
+
+    def test_subtitle_lag_commits_only_at_emitted_onsets(self):
+        a, i = syllable(480, 12), syllable(1300, 12)
+        clock = SpeechClock(np.r_[a, i], [(0, 240, 'a'), (240, 480, 'i')], [0, 1], '阿姨')
+        # Both word starts are 80 ms late. The second attack is initially in lookahead.
+        clock.update_words({'timestamped_words': [
+            dict(time_begin=80, time_end=320, word_begin=0, word_end=1),
+            dict(time_begin=480, time_end=720, word_begin=1, word_end=2)]})
+        signal = acoustic_features(np.r_[a, syllable(0, 8), i])
+        first, _ = clock.align(signal, 16)
+        self.assertEqual(len(clock.onset_lags), 1)
+        self.assertTrue(clock.quiet)
+        second, _ = clock.align(signal[16:], 16)
+        self.assertEqual(len(clock.onset_lags), 2)
+        self.assertTrue(all(lag < 0 for lag in clock.onset_lags.values()))
+        self.assertLess(first[6], 12)
+        self.assertGreaterEqual(second[10], 12)
+        self.assertEqual(clock.elapsed, len(signal))
+
+    def test_contiguous_subtitles_carry_nearby_onsets_but_reject_late_attacks(self):
+        clock = SpeechClock(syllable(500, 30), [(0, 200, 'a'), (200, 400, 'i'),
+                                                (400, 600, 'a')], [0, 1, 2], '阿姨啊')
+        clock.update_words({'timestamped_words': [
+            dict(time_begin=k*200, time_end=(k+1)*200, word_begin=k, word_end=k+1)
+            for k in range(3)]})
+        times, _, trust = clock._calibrated_landmarks([0, 8, 24], 30)
+        self.assertGreater(trust[1], .5)
+        self.assertLess(times[1], clock.anchors[1][0])
+        self.assertTrue((np.diff(times) > 0).all())
+        # A late attack should not be applied to an unseparated neighbour.
+        clock.onset_lags = {clock.anchors[0][1]: 8.}
+        late, _, weight = clock._calibrated_landmarks([], 0)
+        self.assertEqual(weight[1], 0)
+        self.assertEqual(late[1], clock.anchors[1][0])
+
+    def test_loud_vowel_retains_its_attack_and_peak(self):
+        vowel = syllable(480, 6)
+        nucleus = acoustic_features(np.r_[vowel*.8, vowel])[:, -1]
+        self.assertGreater(nucleus[6:].min(), nucleus[:6].max() + .05)
+        self.assertTrue(((0 <= nucleus) & (nucleus <= 1)).all())
+
     def test_short_tail_and_packet_boundaries_match_offline_acoustics(self):
         pcm = np.concatenate([syllable(520, 82), syllable(0, 46),
                               syllable(830, 74), syllable(0, 18), syllable(420, 1)[:130]]).tobytes()

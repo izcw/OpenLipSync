@@ -122,8 +122,13 @@ try {
   assert.equal(await live.textContent(), '实时试读');
   await page.waitForFunction(() => document.querySelector<HTMLButtonElement>('#play')?.disabled);
   assert.equal(await audioTab.getAttribute('aria-selected'), 'true');
-  await videoTab.click();
-  await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('#play')?.disabled);
+  // Pressing Space immediately after returning to video must not depend on
+  // whether requestAnimationFrame happened between the two input events.
+  const playableOnSwitch = await videoTab.evaluate((tab) => {
+    (tab as HTMLButtonElement).click();
+    return !document.querySelector<HTMLButtonElement>('#play')!.disabled;
+  });
+  assert.equal(playableOnSwitch, true, 'video should be playable in the same task as the tab switch');
   await audioTab.click();
 
   await voice.selectOption('yue-HK');

@@ -1,4 +1,4 @@
-# OpenLipSync 1.0.2
+# OpenLipSync 1.0.3
 
 ## 介绍
 
@@ -50,10 +50,10 @@ npm run preview
 
 ### 2. 安装 TypeScript SDK
 
-在 OpenLipSync 仓库根目录执行 `npm pack`，会生成 `openlipsync-browser-1.0.2.tgz`。假设业务项目与本仓库在同一父目录，在**业务项目根目录**安装这个本地包。
+在 OpenLipSync 仓库根目录执行 `npm pack`，会生成 `openlipsync-browser-1.0.3.tgz`。假设业务项目与本仓库在同一父目录，在**业务项目根目录**安装这个本地包。
 
 ```sh
-npm install ../OpenLipSync/openlipsync-browser-1.0.2.tgz
+npm install ../OpenLipSync/openlipsync-browser-1.0.3.tgz
 ```
 
 应用可以直接从 `openlipsync-browser` 导入接口和类型。包内包含默认人物和舌体模型。自定义人物、音频和轨迹仍由应用提供。需要将渲染文件部署到独立静态目录时，参见[静态部署](docs/integration.md#部署与生命周期)。

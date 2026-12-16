@@ -83,7 +83,7 @@ export interface PlayerOptions {
   quality?: Quality;
 }
 
-export const version = '1.0.2';
+export const version = '1.0.3';
 export const apiVersion = 1;
 export const qualities: readonly Quality[] = Object.freeze(['basic', 'balanced', 'detail']);
 function number(value: number, min: number, max: number) {

@@ -579,6 +579,8 @@ const driverTabs = [$('videoTab'), $('audioTab')];
 function usePlayer(player: HTMLMediaElement) {
   media = player;
   track = player === ref ? reference : (sentenceTrack ?? reference);
+  // The next keyboard event can arrive before the next animation frame.
+  syncPlaybackControls();
   previous = -1;
   dirty = true;
 }
@@ -727,6 +729,7 @@ $('live').onclick = async () => {
     );
     liveClock = media = active.clock;
     track = { neutral: reference.neutral, frames: [], times: [], coverage: 1 };
+    syncPlaybackControls();
     previous = -1;
     $('live').textContent = '停止试读';
     $('live').setAttribute('aria-pressed', 'true');
@@ -1108,6 +1111,13 @@ function setDisabled(id: 'time' | 'play' | 'prevStep' | 'step', value: boolean) 
   const control = $(id);
   if (control.disabled !== value) control.disabled = value;
 }
+function syncPlaybackControls() {
+  const locked =
+    busy || media === liveClock || (media === audio && !sentenceTrack) || !track?.frames.length || !profile;
+  setDisabled('time', locked);
+  setDisabled('play', locked);
+  return locked;
+}
 function setLabel(id: string, value: string) {
   const label = $(id);
   if (label.textContent !== value) label.textContent = value;
@@ -1126,9 +1136,7 @@ function update(now = 0) {
   }
   const live = liveClock !== null && media === liveClock;
   const waiting = media === audio && !sentenceTrack;
-  const locked = busy || live || waiting || !track?.frames.length || !profile;
-  setDisabled('time', locked);
-  setDisabled('play', locked);
+  const locked = syncPlaybackControls();
   if (!track?.frames.length || !profile) {
     setDisabled('prevStep', locked);
     setDisabled('step', locked);
