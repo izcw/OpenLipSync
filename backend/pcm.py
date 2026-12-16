@@ -27,6 +27,8 @@ def align_speech_frames(frames, pronunciation, pcm, *, complete=False, offset=0)
               + .15*gates[3:-1] + .05*gates[4:])
     for i, (frame, index) in enumerate(zip(frames, indices, strict=True)):
         contact = 0.
+        activity, nucleus = smooth[first+i]
+        timing = confidence[i]
         if pronunciation is not None:
             frame['tongue'] = tongues[i]
             frame['language'] = pronunciation.locale
@@ -34,16 +36,29 @@ def align_speech_frames(frames, pronunciation, pcm, *, complete=False, offset=0)
                 frame['guideLips'] = pronunciation.lips[index].tolist()
                 frame['guideGap'] = frame['guideLips'][0]
                 contact = pronunciation.contact[index]
+                syllable = pronunciation.syllabic[index]
+                energy = signal[first+i]
                 if contact:
                     # An aspirated stop has already released by its noisy
                     # burst. Never stretch lip contact over a strong vowel.
-                    energy = signal[first+i]
                     dark = np.linalg.norm(energy[:2])
                     seal = max((dark-.78)*6., 1.2-1.85*energy[-1])
                     contact *= np.clip(seal, 0., 1.) * np.clip(1.65-frame['guideGap']*7, 0., 1.)
-        activity, nucleus = smooth[first+i]
+                if syllable:
+                    # Spectral features store the fourth root of band power.
+                    # A sustained nasal can be loud without parting the lips.
+                    bands = energy[:-2]**4
+                    share = bands[:2].sum() / max(1e-8, bands.sum())
+                    supported = np.clip((share-.76)/.12, 0., 1.)
+                    timing = max(timing, supported)
+                    if syllable == 'nɡ':
+                        # A standalone Cantonese ng keeps a small opening.
+                        nucleus *= 1.-.83*supported
+                    else:
+                        contact = max(contact, supported)
+                        nucleus *= 1.-.8*supported
         frame['phonation'] = [round(float(x), 4) for x in
-                              (activity, nucleus, contact, confidence[i])]
+                              (activity, nucleus, contact, timing)]
 
 
 def predict_packet(window, offset, count, fitted, guide):

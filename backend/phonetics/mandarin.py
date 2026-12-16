@@ -184,7 +184,11 @@ class Pronunciation:
 
         self.pcm, self.rate, starts, phones, offsets = phonemes(text, language)
         if language == 'yue':
-            phones = ['m' if text[i:i+1] == '唔' and clean_phone(p) == 'nɡ' else p
+            # The native worker uses [[m-]] for an isolated 唔. In that
+            # case its offsets describe the phonetic markup, not the text.
+            if text == '唔':
+                offsets = [0] * len(phones)
+            phones = ['m̩' if text[i:i+1] == '唔' and clean_phone(p) == 'nɡ' else p
                       for p, i in zip(phones, offsets, strict=True)]
         samples = np.frombuffer(self.pcm, "<i2")
         events = phone_intervals(language, starts, phones, len(samples)*1000//self.rate)
@@ -194,10 +198,17 @@ class Pronunciation:
         frames = np.pad(pcm, (0, (-len(pcm)) % 320)).reshape(-1, 320)
         self.clock = SpeechClock(pcm, events, offsets, text)
         self.contact = np.zeros(len(frames))
+        self.syllabic = np.full(len(frames), '', dtype='U2')
         for a, b, phone in events:
-            if clean_phone(phone) in ('p', 'b', 'm') and b >= a:
+            key = clean_phone(phone)
+            if b < a:
+                continue
+            region = slice(max(0, (a-16)//20), max(a//20+1, (b+5)//20))
+            if key in ('p', 'b', 'm', 'm̩'):
                 # A short bilabial release must survive 20 ms resampling.
-                self.contact[max(0, (a-16)//20):max(a//20+1, (b+5)//20)] = 1.
+                self.contact[region] = 1.
+            if language == 'yue' and key in ('m̩', 'nɡ'):
+                self.syllabic[region] = key
         indices = np.searchsorted(times, np.arange(len(frames))*20+10, side='right')-1
         targets = poses[indices]
         lip_targets=lips[indices]

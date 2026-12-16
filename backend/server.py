@@ -84,7 +84,7 @@ def bundle(folder, src, audio=None, *, actor=False):
 
 
 FIT_NAME = 'speech-fit-v2.npz'
-MOTION_VERSION = 3
+MOTION_VERSION = 4
 
 
 def save_fit(folder, reference, pcm):

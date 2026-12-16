@@ -1,7 +1,7 @@
 {
   "name": "openlipsync-browser",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "exports": {
     ".": {
       "types": "./dist/web/openlipsync.d.ts",

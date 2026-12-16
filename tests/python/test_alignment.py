@@ -1,10 +1,12 @@
 """Sample clock behaviour independent of TTS, a network or a particular voice."""
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 from backend.pcm import PcmWindows, align_speech_frames
 from backend.phonetics.alignment import SpeechClock, acoustic_features, word_landmarks
+from backend.phonetics.mandarin import Pronunciation
 
 
 def syllable(freq, ticks):
@@ -28,6 +30,37 @@ class AlignmentTests(unittest.TestCase):
         clock.update_words({'timestamped_words': [
             token, dict(token, time_begin=190, time_end=380, word_begin=1, word_end=2)]})
         self.assertEqual([v for _, v in clock.anchors], [4.5, 13.5])
+
+    def test_cantonese_syllabic_nasals_and_following_vowel(self):
+        low, vowel = syllable(225, 12), syllable(1250, 12)
+
+        def drive(text, samples, starts, phones, offsets):
+            audio = samples.tobytes()
+            with patch('backend.phonetics.mandarin.phonemes',
+                       return_value=(audio, 16000, starts, phones, offsets)):
+                guide = Pronunciation(text, 'yue')
+            output = [{} for _ in range(len(samples)//320)]
+            align_speech_frames(output, guide, audio, complete=True)
+            return guide, np.array([frame['phonation'] for frame in output])
+
+        # The worker uses phonetic markup only for the isolated character.
+        isolated, m = drive('唔', low, [0], ['ˈm̩'], [2])
+        self.assertEqual(isolated.clock.offsets, [0])
+        _, ng = drive('五', low, [0], ['ˈnɡ'], [0])
+        _, phrase = drive('唔好', np.r_[low, vowel], [0, 240], ['ˈnɡ', 'o'], [0, 1])
+        for voiced in (m, phrase):
+            self.assertTrue((voiced[3:9, 0] > .9).all())
+            self.assertTrue((voiced[3:9, 2:] > .95).all())
+        self.assertTrue((ng[3:9, 2] == 0).all())
+        self.assertTrue((phrase[15:21, 2] == 0).all())
+        self.assertGreater(phrase[15:21, 1].mean(), .7)
+
+        # A delayed word mark must not clamp a vowel to a low nasal target.
+        _, high = drive('唔', vowel, [0], ['ˈnɡ'], [0])
+        self.assertGreater(high[3:9, 1].mean(), .7)
+        self.assertLess(high[3:9, 2].mean(), .1)
+        normal, _ = drive('媽', np.r_[low, vowel], [0, 240], ['m', 'a'], [0, 0])
+        self.assertTrue((normal.syllabic == '').all())
 
     def test_streaming_silence_does_not_consume_the_next_syllable(self):
         samples = np.concatenate([syllable(480, 12), syllable(1300, 12)])
