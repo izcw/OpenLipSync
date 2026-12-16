@@ -35,6 +35,8 @@ function validFrame(f: unknown): f is Frame {
   if (f.guideLips !== undefined && !vector(f.guideLips, 4)) return false;
   if (f.dentalGuide !== undefined && !vector(f.dentalGuide, 4)) return false;
   if (f.guideGap !== undefined && !Number.isFinite(f.guideGap)) return false;
+  if (f.phonation !== undefined && (!vector(f.phonation, 4) || f.phonation.some((v) => v < 0 || v > 1)))
+    return false;
   if (
     f.speechEnvelope !== undefined &&
     (!Number.isFinite(f.speechEnvelope) || f.speechEnvelope < 0 || f.speechEnvelope > 1)
@@ -81,8 +83,12 @@ export function lastFrame(times: readonly number[], t: number) {
   return Math.max(0, lo - 1);
 }
 
-export async function loadProfile(url: string | URL, builtinPhoto?: URL): Promise<MaterialSample[]> {
-  const response = await fetch(url);
+export async function loadProfile(
+  url: string | URL | Response,
+  builtinPhoto?: URL,
+  credentials: RequestCredentials = 'same-origin',
+): Promise<MaterialSample[]> {
+  const response = url instanceof Response ? url : await fetch(url, { credentials });
   if (!response.ok) throw Error('人物资料加载失败 HTTP ' + response.status);
   const data = await response.json();
   if (!Array.isArray(data) || !data.length) throw Error('人物素材为空');
@@ -99,10 +105,13 @@ export async function loadProfile(url: string | URL, builtinPhoto?: URL): Promis
       )
         throw Error('人物校准数据不完整');
       const image = new Image();
-      image.crossOrigin = 'anonymous';
+      image.crossOrigin = credentials === 'include' ? 'use-credentials' : 'anonymous';
       // Bundlers can inline the bundled JSON and rename its image. External
       // profiles always resolve their files from the final response URL.
-      image.src = builtinPhoto?.href ?? new URL(sample.file, response.url).href;
+      const photo = builtinPhoto ?? new URL(sample.file, response.url);
+      if (credentials === 'include' && photo.origin !== new URL(response.url).origin)
+        throw Error('带凭证的图片必须与人物资料同源');
+      image.src = photo.href;
       await image.decode();
       // Calibration uses normalized coordinates. The decoded asset can be
       // a different resolution from the copy used for landmark detection.
@@ -121,6 +130,7 @@ export function interpolate(a: Frame | null, b: Frame | null | undefined, weight
         ? a.guideGap! + (b.guideGap! - a.guideGap!) * weight
         : a.guideGap,
     guideLips: a.guideLips && b.guideLips ? blend(a.guideLips, b.guideLips) : a.guideLips,
+    phonation: a.phonation && b.phonation ? blend(a.phonation, b.phonation) : a.phonation,
     expression: a.expression && b.expression ? blend(a.expression, b.expression) : a.expression,
     tissue: a.tissue && b.tissue ? a.tissue.map((p, i) => blend(p, b.tissue![i])) : a.tissue,
     tongue: a.tongue && b.tongue ? blend(a.tongue, b.tongue) : a.tongue,
@@ -135,12 +145,27 @@ function matchesRest(frame: Frame, neutral: Track['neutral']) {
   return frame.p.every((point, n) => point.every((x, k) => Math.abs(x - neutral[n]?.[k]) < 1e-6));
 }
 
-function sealed(frame: Frame, neutral: Track['neutral']) {
-  return (
-    frame.atRest ||
-    (frame.guideGap === 0 && validGuide(frame.guideLips) && frame.guideLips[0] === 0) ||
-    matchesRest(frame, neutral)
-  );
+function sealed({ neutral, times, frames }: Track, i: number, frame: Frame) {
+  if (frame.atRest || matchesRest(frame, neutral)) return true;
+  if (frame.phonation) return frame.phonation[0] === 0;
+  if (frame.guideGap !== 0 || !validGuide(frame.guideLips) || frame.guideLips[0] !== 0) return false;
+  // A single 20 ms reference pause can land inside a sustained vowel.
+  // Ignore it only with three independent, clearly open acoustic samples.
+  // Preserve real stops, explicit silence and boundaries of a live stream.
+  if (neutral.length !== 40 || frame.speechEnvelope !== undefined) return true;
+  const a = neutral[0],
+    b = neutral[10];
+  const span = Math.max(0.001, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]));
+  const threshold = neutral[35][1] - neutral[25][1] + 0.04 * span;
+  for (let j = i - 1; j <= i + 1; j++) {
+    const other = frames[j];
+    if (!other || other.atRest || other.occluded || other.p.length !== 40) return true;
+    if (other.p[35][1] - other.p[25][1] < threshold) return true;
+    if (j === i) continue;
+    const dt = Math.abs(times[j] - times[i]);
+    if (dt < 16 || dt > 25 || (other.guideGap ?? 0) <= 0) return true;
+  }
+  return false;
 }
 
 function validGuide(guide: Frame['guideLips']): guide is number[] {
@@ -183,6 +208,7 @@ function aperture(frame: Frame, width: number) {
 // the ramp from the adjacent voiced sample, so every time in the release
 // uses the same duration. Narrow consonants keep their original timing.
 function sealDuration(boundary: Frame | null, neutral: Point[]) {
+  if (boundary?.phonation) return 32;
   if (!boundary || neutral.length !== 40) return 60;
   const a = neutral[0],
     b = neutral[10];
@@ -206,8 +232,8 @@ export function sampleSpeech(track: Track, i: number, timeMs: number): Frame | n
 
   // A pause or a missing face splits coarticulation. Do not let a vowel
   // after a stop round the lips or change the preceding dental contact.
-  const closed = sealed(source, neutral);
-  const opening = closed && frac && next && !sealed(next, neutral);
+  const closed = sealed(track, i, source);
+  const opening = closed && frac && next && !sealed(track, i + 1, next);
   if ((!closed || opening) && isolatedPrediction(track, opening ? i + 1 : i)) {
     return { ...f, p: neutral, atRest: true, speechEnvelope: 0 };
   }
@@ -219,7 +245,8 @@ export function sampleSpeech(track: Track, i: number, timeMs: number): Frame | n
   const tongue = [0, 0, 0, 0];
   let purse = 0,
     lipLead = 0,
-    tongueLead = 0;
+    tongueLead = 0,
+    narrowHold = 0;
   const window: { frame: Frame; t: number; w: number }[] = [];
   let sum = 0,
     first = 0,
@@ -236,7 +263,7 @@ export function sampleSpeech(track: Track, i: number, timeMs: number): Frame | n
       const dt = Math.abs(times[j] - timeMs),
         other = frames[j];
       if (dt >= 86 || !other || other.occluded) break;
-      if (sealed(other, neutral)) {
+      if (sealed(track, j, other)) {
         envelope = Math.min(envelope, dt / sealDuration(frames[j - direction], neutral));
         break;
       }
@@ -265,6 +292,10 @@ export function sampleSpeech(track: Track, i: number, timeMs: number): Frame | n
       if (validGuide(other.guideLips)) {
         const w = kernel(dt / 86);
         for (let k = 0; k < 4; k++) guide[k] += other.guideLips[k] * w;
+        // A time-warped reference can dwell on the last low-opening
+        // transition even while the recording continues through new syllables.
+        const [gap, , , bite] = other.guideLips;
+        if (gap > 0.01 && gap < 0.05 && bite < 0.2) narrowHold += w;
         total += w;
       }
     }
@@ -278,12 +309,28 @@ export function sampleSpeech(track: Track, i: number, timeMs: number): Frame | n
     f.guideLips[2] += (0.2 * (purse - lipLead * f.guideLips[2])) / Math.max(1, lipLead);
   }
   f.speechEnvelope = envelope;
-  if (total && f.guideLips)
+  if (f.phonation && sum > 0) {
+    // Preserve the short closure of a stop, but avoid a full seal from
+    // a solitary uncertain 20 ms match in the middle of a vowel.
+    let contact = 0;
+    for (const { frame, w } of window) contact += (frame.phonation?.[2] ?? 0) * w;
+    f.phonation = [...f.phonation];
+    f.phonation[2] = 0.45 * f.phonation[2] + (0.55 * contact) / sum;
+  }
+  if (total && f.guideLips) {
     f.dentalGuide = guide.map((v, k) => {
       // Labiodental contact is shorter than the span and purse gestures.
-      const retain = k === 3 ? 0.54 : k === 2 ? 0.08 : 0.09;
+      const retain = k === 3 ? 0.54 : f.phonation ? 0.38 : k === 2 ? 0.08 : 0.09;
       return retain * f.guideLips![k] + ((1 - retain) * v) / total;
     });
+    // A weak transition alone is not a closure. Ease back towards a narrow
+    // consonant only if it spans most of the acoustic window. Actual pauses
+    // and lip contacts split the window above, including during live playback.
+    if (narrowHold && total > 2 && envelope > 0 && f.dentalGuide[3] < 0.2) {
+      const held = kernel(Math.min(1, Math.max(3 - total, (1 - narrowHold / total) * 3)));
+      f.dentalGuide[0] += held * envelope * Math.max(0, 0.055 - f.dentalGuide[0]);
+    }
+  }
   // Local linear regression attenuates the encoder's alternating 25 Hz
   // phases. Preserve a constant-speed gesture even for irregular timestamps.
   // Taper at the edges instead of borrowing a pose across a closure.
@@ -297,7 +344,10 @@ export function sampleSpeech(track: Track, i: number, timeMs: number): Frame | n
       velocity += (aperture(point.frame, width) * point.w * (sum * point.t - first)) / det;
       point.w *= (second - first * point.t) / det;
     }
-    const blend = 0.64 * support;
+    // Audio trajectories already have a separate syllable pulse below the
+    // display frame rate. Smooth the encoder's two alternating phases more
+    // strongly without flattening the vowel or delaying a lip closure.
+    const blend = (f.phonation ? 0.88 : 0.64) * support;
     f.p = f.p.map((p, j) => {
       const fit: typeof p = [0, 0, 0];
       for (const { frame, w } of window) {

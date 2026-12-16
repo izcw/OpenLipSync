@@ -1,6 +1,7 @@
 """Measure lip contours and separate camera pose from expression."""
 import os
 import sys
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -10,10 +11,9 @@ from .paths import EXPERIMENTS
 from .speech_pose import articulations
 
 
-MODELS = EXPERIMENTS / 'musetalk15'
+MODELS = Path(os.environ.get('GUIDE_LANDMARK_ASSETS') or (EXPERIMENTS / 'musetalk15'))
 sys.path.insert(0, str(MODELS / 'landmark-libs'))
 os.environ.setdefault('MPLCONFIGDIR', str(MODELS / 'mpl'))
-import mediapipe as mp
 
 OUTER = [61,185,40,39,37,0,267,269,270,409,291,375,321,405,314,17,84,181,91,146]
 INNER = [78,191,80,81,82,13,312,311,310,415,308,324,318,402,317,14,87,178,88,95]
@@ -27,6 +27,7 @@ EXPRESSIONS = ['mouthSmileRight','mouthSmileLeft','mouthFrownRight','mouthFrownL
                'mouthPucker','cheekPuff']
 
 def detector(video=False):
+    import mediapipe as mp
     vision = mp.tasks.vision
     return vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
         base_options=mp.tasks.BaseOptions(model_asset_buffer=(MODELS / 'face_landmarker.task').read_bytes()),
@@ -49,6 +50,7 @@ def nasal_surface(face, lips, rotation):
 
 
 def measure(model, img, timestamp=None, *, include_nose=False, face_mesh=None):
+    import mediapipe as mp
     h, w = img.shape[:2]
     small = cv2.resize(img, (round(w*min(1,960/max(w,h))), round(h*min(1,960/max(w,h)))))
     frame = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(small, cv2.COLOR_BGR2RGB))
@@ -156,6 +158,7 @@ def track(path, region=None, *, mesh_path=None):
         cap.release()
     neutral=summarize(frames)
     if face_mesh is not None:
+        import mediapipe as mp
         connections = mp.tasks.vision.FaceLandmarksConnections.FACE_LANDMARKS_TESSELATION
         save_face_mesh(mesh_path, times, face_mesh, connections)
     valid=sorted((f for f in frames if f),key=lambda f:gap(np.array(f['p'])))

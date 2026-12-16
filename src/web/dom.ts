@@ -1,6 +1,7 @@
 // Controls on the workbench page. Fail early for a missing mount point.
 type Elements = {
   top: HTMLElementTagNameMap['header'];
+  engineVersion: HTMLSpanElement;
   full: HTMLElementTagNameMap['button'];
   zhStudio: HTMLElementTagNameMap['button'];
   hkStudio: HTMLElementTagNameMap['button'];

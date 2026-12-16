@@ -10,7 +10,7 @@ import { bindTabs, selectTab } from './tabs.js';
 import { setupVoiceKey } from './voice-key.js';
 import { control as $, errorMessage } from './dom.js';
 import { stabilizeCapture, bridgeOcclusions, recoverActorPoses } from './capture.js';
-import type { Track, Frame, Language, Quality } from './openlipsync.js';
+import { version, type Track, type Frame, type Language, type Quality } from './openlipsync.js';
 import type { Demo, MaterialSample } from './types.js';
 import { prepareDemo, articulate } from './demo.js';
 type Operation = () => Promise<unknown>;
@@ -23,6 +23,8 @@ interface Person {
 }
 const isLanguage = (value: string | undefined): value is Language =>
   value === 'zh-CN' || value === 'en-US' || value === 'yue-HK';
+$('engineVersion').textContent = 'v' + version;
+document.title = 'OpenLipSync ' + version + ' · 数字人实时唇形同步';
 const ref = $('ref'),
   audio = $('audio'),
   notice = $('state');
@@ -1269,14 +1271,14 @@ function update(now = 0) {
       $('firstOpen').textContent = '未检测到';
       openingStart = null;
     }
-    if (!media.paused) {
+    if (!media.paused && !waiting && (!live || t > 0)) {
       if (!intervalStart) {
         intervalStart = now;
       } else {
         paint++;
         if (f && i !== previous) inputCount++;
       }
-      if (now - intervalStart >= 1000) {
+      if (now - intervalStart >= ($('rates').dataset.renderFps ? 1000 : 500)) {
         const scale = 1000 / (now - intervalStart);
         $('renderRate').textContent = (paint * scale).toFixed(1);
         $('sampleRate').textContent = (inputCount * scale).toFixed(1);

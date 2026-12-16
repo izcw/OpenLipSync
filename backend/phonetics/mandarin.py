@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from ..paths import ESPEAK
+from .alignment import SpeechClock, acoustic_features
 
 
 NEUTRAL = (.08, .12, .13, .10)
@@ -94,10 +95,10 @@ def phonemes(text, language):
         cwd=ESPEAK, input=text.encode(),
         capture_output=True, timeout=15, check=True)
     header, _, pcm = result.stdout.partition(b"\n")
-    rate, starts, phones = json.loads(header)
-    if not pcm or len(pcm) % 2 or rate <= 0 or len(starts) != len(phones):
+    rate, starts, phones, offsets = json.loads(header)
+    if not pcm or len(pcm) % 2 or rate <= 0 or not len(starts) == len(phones) == len(offsets):
         raise ValueError("发音参考数据无效。")
-    return pcm, rate, starts, phones
+    return pcm, rate, starts, phones, offsets
 
 
 def phone_intervals(language, starts, phones, duration_ms):
@@ -167,17 +168,6 @@ def targets_for(language, events):
     return np.asarray(times), np.asarray(poses), np.asarray(lips)
 
 
-def features(frames):
-    # Coarse spectral envelope is more stable across voices than raw pitch.
-    windowed = frames.astype(float) * np.hanning(320)
-    power = np.abs(np.fft.rfft(windowed, axis=1)) ** 2
-    edges = [1, 5, 10, 16, 25, 38, 56, 84, 123, 160]
-    bands = np.stack([np.log1p(power[:, a:b].mean(axis=1))
-                      for a, b in zip(edges, edges[1:])], axis=1)
-    centered = bands - bands.mean(axis=1, keepdims=True)
-    centered /= np.maximum(1, np.linalg.norm(centered, axis=1, keepdims=True))
-    level = np.sqrt(np.mean(frames.astype(float) ** 2, axis=1))
-    return np.column_stack([centered, np.clip(np.log1p(level / 35) / 3, 0, 1)])
 
 
 def aperture_curve(gap,small,wide):
@@ -192,14 +182,22 @@ class Pronunciation:
         from scipy.signal import resample_poly
         self.locale={'cmn':'zh-CN','cmn-eh':'zh-CN','en-us':'en-US','yue':'yue-HK'}[language]
 
-        self.pcm, self.rate, starts, phones = phonemes(text, language)
+        self.pcm, self.rate, starts, phones, offsets = phonemes(text, language)
+        if language == 'yue':
+            phones = ['m' if text[i:i+1] == '唔' and clean_phone(p) == 'nɡ' else p
+                      for p, i in zip(phones, offsets, strict=True)]
         samples = np.frombuffer(self.pcm, "<i2")
         events = phone_intervals(language, starts, phones, len(samples)*1000//self.rate)
         self.landmarks = demo_landmarks(events)
         times, poses, lips = targets_for(language, events)
         pcm = resample_poly(samples.astype(float), 16000, self.rate)
         frames = np.pad(pcm, (0, (-len(pcm)) % 320)).reshape(-1, 320)
-        self.reference = features(frames)
+        self.clock = SpeechClock(pcm, events, offsets, text)
+        self.contact = np.zeros(len(frames))
+        for a, b, phone in events:
+            if clean_phone(phone) in ('p', 'b', 'm') and b >= a:
+                # A short bilabial release must survive 20 ms resampling.
+                self.contact[max(0, (a-16)//20):max(a//20+1, (b+5)//20)] = 1.
         indices = np.searchsorted(times, np.arange(len(frames))*20+10, side='right')-1
         targets = poses[indices]
         lip_targets=lips[indices]
@@ -215,55 +213,25 @@ class Pronunciation:
             half=len(weights)//2
             padded=np.pad(targets[:,k],half,mode='edge')
             self.poses[:,k]=np.correlate(padded,weights,mode='valid')
-        active = np.flatnonzero(self.reference[:, -1] > .16)
-        self.begin = int(active[0]) if len(active) else 0
-        self.end = int(active[-1]) if len(active) else len(frames)-1
-        # Two sentinel entries allow the three transitions even at frame zero.
-        self._cost = np.full(len(frames) + 2, np.inf)
-        self._cost[2] = 0
-        self._indices = np.arange(len(frames))
-        self.cursor = 0
         self.previous = np.array(NEUTRAL)
-        self.elapsed = 0
-        self.started = False
-        self.tempo = 1.30
+
+    def update_words(self, subtitle):
+        self.clock.update_words(subtitle)
+
+    def align_features(self, features, count, complete):
+        indices, confidence = self.clock.align(features, count, complete)
+        output = []
+        for index in indices:
+            target = self.poses[index] if index >= 0 else NEUTRAL
+            self.previous = .35*self.previous + .65*np.asarray(target)
+            output.append(self.previous.round(3).tolist())
+        return output, indices, confidence
 
     def align(self, pcm, complete=False, *, cursors=None):
-        samples = np.frombuffer(pcm, '<i2')
-        rows = np.pad(samples, (0, (-len(samples)) % 320)).reshape(-1, 320)
-        output = []
-        spectra = features(rows)
-        if complete:
-            active = np.flatnonzero(spectra[:, -1] > .16)
-            if len(active)>1:
-                self.tempo = (self.end-self.begin)/max(1,active[-1]-active[0])
-        for feature in spectra:
-            self.started |= feature[-1] > .16
-            if not self.started:
-                output.append(list(NEUTRAL))
-                if cursors is not None:
-                    cursors.append(-1)
-                continue
-            prior = min(self.end,self.begin+self.tempo*self.elapsed)
-            self.elapsed += 1
-            # Monotone online time-warp. Pause, advance or skip one reference
-            # frame. Keep the live estimate within the recent pronunciation.
-            end = min(len(self.reference), self.cursor + 22)
-            start = max(0, self.cursor - 10)
-            prev = self._cost[start:end+2]
-            idx = self._indices[start:end]
-            cost = np.minimum(np.minimum(prev[2:] + .075, prev[1:-1]), prev[:-2] + .10)
-            cost += np.sum((self.reference[start:end] - feature)**2, axis=1)
-            # Different voices can sustain the same vowel for very different
-            # durations. A soft duration prior prevents locking onto one syllable.
-            cost += .035*np.abs(idx-prior)
-            best = int(idx[cost.argmin()])
-            prev[:2] = np.inf
-            prev[2:] = cost - cost.min()
-            self.cursor = min(self.cursor+3, max(self.cursor, best))
-            if cursors is not None:
-                cursors.append(self.cursor if feature[-1]>.1 else -1)
-            target = self.poses[self.cursor] if feature[-1] > .1 else NEUTRAL
-            self.previous = .48*self.previous + .52*np.asarray(target)
-            output.append(self.previous.round(3).tolist())
+        if not pcm:
+            return []
+        features = acoustic_features(np.frombuffer(pcm, '<i2'))
+        output, indices, _ = self.align_features(features, len(features), complete)
+        if cursors is not None:
+            cursors.extend(indices.tolist())
         return output

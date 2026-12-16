@@ -9,7 +9,7 @@
 ```sh
 npm --prefix ../OpenLipSync ci
 npm pack ../OpenLipSync
-npm install ./openlipsync-browser-1.0.0.tgz
+npm install ./openlipsync-browser-1.0.1.tgz
 ```
 
 组件在挂载时按需加载包内 SDK，内置人物和舌体模型可直接使用。若希望多处复用独立部署的静态资源，执行 `npm exec -- openlipsync-assets public/openlipsync` 并显式设置 `sdkUrl`。子路径部署可指定 `/museum/openlipsync/openlipsync.js`。仅使用可信的模块地址。升级后重新导出，并保留模型署名。

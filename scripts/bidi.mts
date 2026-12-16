@@ -1,4 +1,6 @@
 import readline from 'node:readline';
+import { splitSpeech, StreamWords } from './stream-words.mjs';
+const words = new StreamWords();
 const key = process.env.MINIMAX_API_KEY;
 delete process.env.MINIMAX_API_KEY;
 if (!key) throw Error('MiniMax 密钥未配置');
@@ -29,7 +31,8 @@ function submit() {
 io.on('line', (line) => {
   try {
     const { text }: { text: string } = JSON.parse(line);
-    pieces = text.match(/[^，。！？；、,.!?;\n]+[，。！？；、,.!?;\n]*|[，。！？；、,.!?;\n]+/gu) || [text];
+    words.text = text;
+    pieces = splitSpeech(text);
     submit();
   } catch {
     fail('MiniMax 流式文本无效');
@@ -46,6 +49,8 @@ ws.addEventListener('message', (e) => {
       send({
         event: 'task_start',
         model: 'speech-2.8-turbo',
+        subtitle_enable: true,
+        subtitle_type: 'word_streaming',
         voice_setting: { voice_id: process.env.RIG_VOICE || 'Chinese (Mandarin)_Warm_Girl' },
         ...(process.env.RIG_BOOST ? { language_boost: process.env.RIG_BOOST } : {}),
         audio_setting: { format: 'pcm', sample_rate: 16000, channel: 1 },
@@ -55,7 +60,12 @@ ws.addEventListener('message', (e) => {
       publish({ ready: true });
       submit();
     }
-    if (p.data?.audio) publish({ pcm: Buffer.from(p.data.audio, 'hex').toString('base64') });
+    if (p.event === 'sentence_start') words.begin();
+    if (p.data?.audio || p.data?.subtitle) {
+      const pcm = Buffer.from(p.data.audio || '', 'hex');
+      publish({ pcm: pcm.toString('base64'), subtitle: words.rebase(p.data.subtitle) });
+      words.samples += pcm.length / 2;
+    }
     if (p.event === 'task_flushed') {
       for (const text of pieces) send({ event: 'task_continue', text });
       pieces = [];

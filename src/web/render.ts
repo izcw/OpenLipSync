@@ -1,5 +1,5 @@
 // Coordinate the specimen and portrait views of one solved speech pose.
-import { openingShare, speechExposure, guideMovement } from './speech.js';
+import { blendSpeechOpening, openingShare, speechExposure, guideMovement } from './speech.js';
 import { PortraitLight } from './portrait-light.js';
 import { upperIncisalEdge, incisalMidpoint } from './anatomy.js';
 import type { Language, Quality } from './openlipsync.js';
@@ -520,24 +520,16 @@ export function stage(
         // contour so the recorded aperture is not added to the speech pose.
         const speechBase = action ? closedContour(base.p) : base.p;
         dst = retarget(pts, neutral, speechBase, samples, true, lowerShare);
-        if (frame.guideGap !== undefined && Number.isFinite(frame.guideGap)) {
-          const span = width(base.p),
-            current = (dst[35][1] - dst[25][1]) / span;
-          // Preserve the actor's measured asymmetry. Only blend the central
-          // opening; clip the correction near contact before moving both rims.
-          const goal = movement?.gap ?? frame.guideGap;
-          const gain = movement?.gain ?? 0.32;
-          const change = clip((goal - current) * gain, -0.105, 0.065) * span;
-          for (let j = 1; j < 10; j++) {
-            const up = 20 + j,
-              down = 40 - j;
-            const dy = Math.max(
-              -Math.max(0, dst[down][1] - dst[up][1]),
-              change * Math.sin((j * Math.PI) / 10),
-            );
-            for (const index of [up, up - 20]) dst[index][1] -= (1 - lowerShare) * dy;
-            for (const index of [down, down - 20]) dst[index][1] += lowerShare * dy;
-          }
+        if (frame.phonation || Number.isFinite(frame.guideGap)) {
+          blendSpeechOpening(
+            dst,
+            width(base.p),
+            lowerShare,
+            movement?.gap ?? frame.guideGap ?? 0,
+            movement,
+            frame.phonation,
+            language,
+          );
         }
         if (movement) {
           // Roll the wet rim inward more than the dry lip. The two contours

@@ -70,11 +70,81 @@ export function guideMovement(frame: RigFrame, language: Language) {
   const tongue = frame.tongue;
   const dental = language === 'en-US' && tongue ? ease((tongue[3] - 0.84) / 0.12) : 0;
   const spread = span < 1 ? clip((span - 1) * 0.53, -0.135, 0) : 0.037 * Math.tanh((span - 1) * 5);
+  // A dictionary-only cue can be a syllable away on fast, unmarked audio.
+  // Fall back towards the speaker's measured width and protrusion then.
+  const timing = frame.phonation?.[3] ?? 1;
   return {
     gap: Math.max(0.065 * dental, goal),
     gain: 0.41 + 0.084 * narrow + 0.075 * round,
-    stretch: (spread - 0.035 * round) * active,
-    round: round * active,
-    contact,
+    stretch: (0.55 + 0.45 * timing) * (spread - 0.035 * round) * active,
+    round: round * active * (0.48 + 0.52 * timing),
+    contact: contact * (0.4 + 0.6 * timing),
   };
+}
+
+// Speech regression predicts offsets from the speaker's neutral pose. After
+// transfer to a closed portrait those offsets can put the lower rim *above*
+// the upper one. Resolve the overlap locally before spending the limited
+// opening travel on a vowel. Keep stops and labiodental contacts unaltered.
+export function blendSpeechOpening(
+  points: number[][],
+  span: number,
+  lowerShare: number,
+  goal: number,
+  movement: ReturnType<typeof guideMovement>,
+  phonation?: RigFrame['phonation'],
+  language?: Language,
+) {
+  const measured = (points[35][1] - points[25][1]) / span;
+  if (phonation) {
+    // Keep the recorded lip contour and jaw split, but let the local vowel
+    // pulse release each syllable. A timed /m/ can be loud with sealed lips.
+    const [activity, nucleus, closure, timing] = phonation;
+    const bite = movement?.contact ?? 0;
+    // With no word anchors the English fit has a larger residual parting
+    // of the lips. Remove the bias in resting mouth widths, retaining the
+    // local vowel pulse and full displacement on well-timed frames.
+    const unmarked = 1 - timing;
+    const english = language === 'en-US';
+    const predicted = clip(measured - unmarked * (english ? 0.033 : 0.006), 0, 0.26);
+    const guide = movement ? clip(goal, 0, 0.25) : predicted;
+    const cue = movement ? 0.02 + 0.33 * timing : 0;
+    const vowel = (1 - cue) * predicted + cue * guide;
+    const seal = closure * (0.18 + 0.82 * timing);
+    const pulse = unmarked * (english ? 0.35 : 0.29) + 0.72 * timing;
+    // Match the silent frame at activity=0, even without provider timings.
+    // A smooth shoulder gives quiet syllables room to open without carrying
+    // the previous jaw pose all the way across a pause.
+    const audible = activity + unmarked * (1 - activity) * 0.78 * ease(activity / 0.54);
+    const jaw = (0.005 + 0.008 * timing + (1 - pulse) * vowel + pulse * 0.211 * nucleus) * audible;
+    const contact = bite * (0.19 + 0.81 * timing);
+    goal = ((1 - contact) * jaw + contact * 0.042 * activity) * (1 - seal);
+  }
+  const release = phonation ? 1 : movement ? ease((goal - 0.01) / 0.045) * (1 - movement.contact) : 0;
+  const current = measured + release * Math.max(0, -measured);
+  const gain = phonation ? 1 : (movement?.gain ?? 0.32);
+  const support = release * (1 - ease(current / 0.06));
+  const change = phonation
+    ? (goal - current) * span
+    : clip((goal - current) * (gain + 0.36 * (1 - gain) * support), -0.105, 0.065) * span;
+  for (let j = 1; j < 10; j++) {
+    const up = 20 + j,
+      down = 40 - j;
+    const gap = points[down][1] - points[up][1];
+    const arc = Math.sin((j * Math.PI) / 10);
+    // The corners have different resting gaps. A bilabial seal must close
+    // the entire wet rim, including either side of the centre sample.
+    const travel =
+      phonation && change <= 0
+        ? -Math.max(0, gap) * (current > 0 ? 1 - goal / current : 1)
+        : Math.max(-Math.max(0, gap), change * arc);
+    const overlap = Math.max(0, -gap);
+    // Retain some closing motion during compression. Clamping every
+    // negative prediction to zero would hold the same slit for a syllable.
+    const pressure = Math.min(overlap * 0.25, Math.max(0, travel) / 3);
+    const dy = travel + release * (overlap - pressure);
+    // Carry each outer lip with its wet rim to retain thickness and asymmetry.
+    for (const index of [up, up - 20]) points[index][1] -= (1 - lowerShare) * dy;
+    for (const index of [down, down - 20]) points[index][1] += lowerShare * dy;
+  }
 }

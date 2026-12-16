@@ -30,7 +30,7 @@ def synth_reference(text, language="cmn"):
     rate = dll.espeak_Initialize(2, 0, b'.', 3)
     if rate <= 0 or dll.espeak_SetVoiceByName(language.encode('ascii')) != 0:
         raise RuntimeError(f'发音词典加载失败 {language}')
-    starts, phones, chunks = [], [], []
+    starts, phones, offsets, chunks = [], [], [], []
 
     @ct.CFUNCTYPE(ct.c_int, ct.POINTER(ct.c_short), ct.c_int, ct.POINTER(Event))
     def receive(samples, count, events):
@@ -41,6 +41,8 @@ def synth_reference(text, language="cmn"):
             event = events[i]
             if event.kind == 7:
                 starts.append(event.ms)
+                # Positions refer to the input text, not the synthesized PCM.
+                offsets.append(max(0, event.pos - 1))
                 phones.append(event.id.phone.decode('utf8', 'replace'))
             i += 1
         return 0
@@ -49,7 +51,7 @@ def synth_reference(text, language="cmn"):
     if dll.espeak_Synth(text, len(text) + 1, 0, 1, 0, flags, None, None):
         raise RuntimeError('发音参考生成失败。')
     # A compact, line-delimited header followed by raw mono signed 16-bit PCM.
-    header = json.dumps((rate, starts, phones), separators=(",", ":"))
+    header = json.dumps((rate, starts, phones, offsets), separators=(",", ":"))
     sys.stdout.buffer.write(header.encode("ascii") + b"\n")
     sys.stdout.buffer.write(b"".join(chunks))
 

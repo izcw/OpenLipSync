@@ -27,11 +27,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import __version__
 from .tracking import actor_region, find_actor_region, detector, measure, predict, track, train_speech
 from .phonetics import american, cantonese
 from .phonetics.mandarin import Pronunciation, gesture, lip_goal, REST_LIPS
 
 from .face_mesh import MESH_FILE
+from .pcm import PCM_FRAME, HISTORY, LOOKAHEAD, PcmWindows, align_speech_frames, predict_packet
 from .media import ff, synchronized_audio
 from .paths import BRIDGE, LIB, POSES, PROJECT_ROOT, STORE, WEB, WORKSPACE
 
@@ -41,7 +43,7 @@ KEY = os.environ.pop('MINIMAX_API_KEY','')
 LOCK = threading.Lock()
 SPEECH_LOCK = threading.Lock()
 MESH_LOCK = threading.Lock()
-app = FastAPI(version="1.0.0",docs_url=None,redoc_url=None)
+app = FastAPI(version=__version__,docs_url=None,redoc_url=None)
 app.add_middleware(TrustedHostMiddleware,allowed_hosts=['localhost','127.0.0.1'])
 BASELINES = {name: LIB/(name+'.mp4') for name in ['dh-mini','gan','wav','muse']}
 BASELINES['latent'] = LIB/'latent.mp4'
@@ -82,7 +84,7 @@ def bundle(folder, src, audio=None, *, actor=False):
 
 
 FIT_NAME = 'speech-fit-v2.npz'
-MOTION_VERSION = 2
+MOTION_VERSION = 3
 
 
 def save_fit(folder, reference, pcm):
@@ -534,15 +536,30 @@ def align_tongue(motion,pronunciation,pcm):
     motion['motionVersion'] = MOTION_VERSION
 
 
-def align_speech_frames(frames,pronunciation,pcm,*,complete=False):
-    cursors=[]
-    tongues=pronunciation.align(pcm,complete=complete,cursors=cursors)
-    for frame,tongue,index in zip(frames,tongues,cursors,strict=True):
-        frame['tongue']=tongue
-        frame['language']=pronunciation.locale
-        if index>=0:
-            frame['guideLips']=pronunciation.lips[index].tolist()
-            frame['guideGap']=frame['guideLips'][0]
+def sentence_audio(response, pronunciation):
+    """Collect MP3 and token landmarks from the same synthesis, without a second URL."""
+    streaming = 'text/event-stream' in response.headers.get('Content-Type', '')
+    if streaming:
+        records = (json.loads(line[5:].strip()) for line in response.iter_lines()
+                   if line.startswith(b'data:') and line[5:].strip() not in (b'', b'[DONE]'))
+    else:
+        records = [response.json()]
+    audio = bytearray()
+    for payload in records:
+        status = payload.get('base_resp', {}).get('status_code', 0)
+        if status:
+            raise HTTPException(502, f'MiniMax 返回错误代码 {status}。')
+        data = payload.get('data') or {}
+        pronunciation.update_words(data.get('subtitle'))
+        chunk = bytes.fromhex(data.get('audio') or '')
+        final = data.get('status') == 2 or not streaming
+        # Some deployments return the entire utterance again in the final event.
+        if final and chunk and chunk.startswith(audio):
+            return chunk
+        audio.extend(chunk)
+        if final and audio:
+            return bytes(audio)
+    raise ValueError('语音分片未完整返回。')
 
 
 def synthesize(fitted, text, key, language, api_key):
@@ -553,15 +570,13 @@ def synthesize(fitted, text, key, language, api_key):
         pronunciation=Pronunciation(text,phonetics)
         response=requests.post('https://api.minimax.cn/v1/t2a_v2',
             headers={'Authorization':'Bearer '+api_key},
-            json={'model':'speech-2.8-turbo','text':text,'stream':False,
+            json={'model':'speech-2.8-turbo','text':text,'stream':True,
+                  'stream_options':{'exclude_aggregated_audio':True},
+                  'subtitle_enable':True,'subtitle_type':'word_streaming',
                   'voice_setting':{'voice_id':voice},'language_boost':boost,
                   'audio_setting':{'format':'mp3','sample_rate':32000,'channel':1}},timeout=75)
         response.raise_for_status()
-        payload=response.json()
-        status=payload.get('base_resp',{}).get('status_code',0)
-        if status:
-            raise HTTPException(502,f'MiniMax 返回错误代码 {status}。')
-        audio=bytes.fromhex(payload['data']['audio'])
+        audio = sentence_audio(response, pronunciation)
         with TemporaryDirectory(dir=STORE) as tmp:
             stage=Path(tmp)/'result'
             stage.mkdir()
@@ -578,27 +593,8 @@ def synthesize(fitted, text, key, language, api_key):
         raise HTTPException(502,'语音合成或解码失败，请检查网络、额度和凭据。') from e
 
 
-# 16 kHz, mono PCM16. The LSTM needs two seconds of history and 240 ms
-# of lookahead. Packet boundaries never change its 40 ms phase.
-PCM_FRAME = 640  # 20 ms
-HISTORY = PCM_FRAME * 100
-LOOKAHEAD = PCM_FRAME * 12
-
-
-def predict_packet(window, offset, count, fitted, guide):
-    motion = predict(window, fitted, 20, frame_start=offset // PCM_FRAME,
-                     frame_count=(count + PCM_FRAME - 1) // PCM_FRAME)
-    frames = motion['frames']
-    align_speech_frames(frames, guide, window[offset:offset+count])
-    return frames
-
-
 async def audio_blocks(reader, fitted, guide):
-    pcm = bytearray()
-    # Dropped bytes precede this buffer. Keep offsets on the same global
-    # 16 kHz clock after discarding history outside the acoustic window.
-    dropped = 0
-    sent = 0
+    windows = PcmWindows()
     while True:
         raw = await asyncio.wait_for(reader.readline(), 30)
         if not raw:
@@ -606,35 +602,14 @@ async def audio_blocks(reader, fitted, guide):
         event = json.loads(raw)
         if 'error' in event:
             raise ValueError('MiniMax 流式语音请求失败。')
-        pcm.extend(base64.b64decode(event.get('pcm', ''), validate=True))
-        done = event.get('done')
-        if done and len(pcm) % 2:
-            raise ValueError('音频样本不完整。')
-        # Start at 80 ms when data is scarce. Coalesce faster producers into
-        # 240 ms blocks to amortize inference without delaying a ready onset.
-        while sent < len(pcm):
-            available = len(pcm) - sent
-            if not done:
-                available -= LOOKAHEAD
-                if available < PCM_FRAME * (4 if not sent else 6):
-                    break
-                available -= available % (2 * PCM_FRAME)
-            count = min(available, PCM_FRAME * (6 if not sent else 12))
-            end = sent + count
-            start = max(0, sent - HISTORY)
-            window = bytes(pcm[start:end + LOOKAHEAD])
-            frames = await asyncio.to_thread(predict_packet, window, sent - start, count, fitted, guide)
-            yield {'start': (dropped + sent) // 2, 'pcm': base64.b64encode(pcm[sent:end]).decode(),
+        if guide is not None and event.get('subtitle'):
+            guide.update_words(event['subtitle'])
+        data = base64.b64decode(event.get('pcm', ''), validate=True)
+        for start, window, offset, count in windows.push(data, event.get('done')):
+            frames = await asyncio.to_thread(predict_packet, window, offset, count, fitted, guide)
+            yield {'start': start, 'pcm': base64.b64encode(window[offset:offset+count]).decode(),
                    'stepMs': 20, 'frames': frames}
-            sent = end
-        if sent > HISTORY:
-            trim = sent - HISTORY
-            del pcm[:trim]
-            dropped += trim
-            sent -= trim
-        if done:
-            if not sent:
-                raise ValueError('语音服务返回空音频。')
+        if event.get('done'):
             yield {'done': True}
             return
 

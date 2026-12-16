@@ -32,9 +32,15 @@ $protectedKey = if (Test-Path -LiteralPath $labKey) { $labKey } else { $legacyKe
 $loadedHere = $false
 if (!$env:MINIMAX_API_KEY -and (Test-Path -LiteralPath $protectedKey)) {
     try {
-        $secure = Get-Content -LiteralPath $protectedKey | ConvertTo-SecureString
-        $env:MINIMAX_API_KEY = [Net.NetworkCredential]::new('', $secure).Password
-        $loadedHere = $true
+        # A Windows PowerShell child can inherit a PowerShell 7 module path.
+        # Select the bundled security module for the running shell.
+        Import-Module -Name (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1')
+        $cipher = [System.IO.File]::ReadAllText($protectedKey).Trim()
+        $secure = ConvertTo-SecureString -String $cipher
+        try {
+            $env:MINIMAX_API_KEY = [Net.NetworkCredential]::new('', $secure).Password
+            $loadedHere = $true
+        } finally { $secure.Dispose() }
     } catch { Write-Warning 'MiniMax 凭据不可用。视频驱动仍可使用。' }
 }
 Push-Location -LiteralPath $PSScriptRoot

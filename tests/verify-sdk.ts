@@ -36,11 +36,28 @@ import { tongueClearance } from './tongue-clearance.ts';
       slider.dispatchEvent(new Event('input'));
       const moved = image() !== rest;
       document.querySelector<HTMLButtonElement>('button')!.click();
-      const { apiVersion, createOpenLipSync, qualities } = await import('./openlipsync.js');
+      const { apiVersion, createOpenLipSync, qualities, locateMouth } = await import('./openlipsync.js');
       const canvas = document.createElement('canvas');
       const player = await createOpenLipSync({ canvas });
       // Probe the central wet line of the bundled 910x898 portrait.
       // A moving lip mask alone must not count as a working oral mesh.
+      const { loadProfile } = await import('./profile.js');
+      const { calibration, portrait } = await import('./default-avatar.js');
+      const [frame] = await loadProfile(await fetch(calibration), portrait);
+      const still = new Image();
+      still.src = portrait.href;
+      await still.decode();
+      const actor = { image: still, frame };
+      const mouth = locateMouth(actor);
+      if (!mouth || Math.abs(mouth.x - 473) > 45 || Math.abs(mouth.y - 642) > 45 || mouth.width < 50) {
+        throw Error('Invalid mouth region in native portrait coordinates');
+      }
+      if (player.draw({ actor: { ...actor, image: new Image() } }))
+        throw Error('Rendered an unloaded portrait');
+      if (!player.draw({ actor }) || !player.atRest || player.mouthOpen)
+        throw Error('Rest must preserve the original portrait');
+      if (!player.draw({ actor, pose: { gap: 0.26 } }) || player.atRest || !player.mouthOpen)
+        throw Error('Expected an open, projected mouth on a still actor');
       const gl = canvas.getContext('webgl')!;
       const roi = new Uint8Array(72 * 64 * 4);
       function enamelPixels() {

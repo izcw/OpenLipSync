@@ -51,6 +51,8 @@ npm run preview
 
 ## 编译与发布
 
+每个发布批次在仓库根目录运行一次 `npm run version:next`，再运行 `npm run check`。补丁位和次版本位按十进制进位，例如 `1.0.9` 之后为 `1.1.0`。命令会先检查清单、锁文件、SDK、示例和安装文档中的版本一致性。独立工作台和浏览器使用 SDK 导出的 `version`，本地推理进程从同一份 `package.json` 读取版本。宿主重新构建舞台并重启旧的推理进程后，核对两者显示的版本。协议兼容号 `apiVersion` 独立维护。
+
 - `npm run build:web` 使用 TypeScript 增量编译生成 `dist/web/`、`dist/bindings/`、声明文件和 Node 工具。`dist/bidi.mjs` 由本地语音服务使用，不会放入浏览器目录或 SDK 包。裸模块导入使用 `dist/sdk/`，与静态部署共用同一个 TypeScript 入口。Vite 将舌体模型打包到模块内，默认人物单独分包，传入自定义 `profile` 时无需加载。静态目录中的原始素材可独立缓存。`npm run build` 还会构建 `examples/dist/`。
 - `npm run watch` 持续编译 TypeScript。修改静态素材时重新运行 `npm run build:web`。业务端使用 `node scripts/assets.mts <目标静态目录>` 导出 SDK。安装 npm 包后可执行 `npm exec -- openlipsync-assets public/openlipsync`。两种导出方式都读取 `package.json` 的 `files` 白名单。新增浏览器运行时模块时将编译路径加入白名单，保留模型署名文件。
 - `npm run typecheck` 分别检查浏览器、Node 工具和测试，使用严格模式。`npm run lint` 执行 ESLint。`npm run format` 统一源码格式。提交前运行 `npm run check`。
@@ -116,6 +118,10 @@ Windows 下的 `npm run workbench` 使用系统自带的 Windows PowerShell 5.1�
 工作台启动后，`node tests/verify-mesh.ts` 会读取 324 帧样片，直接从 WebGL 模板缓冲测量正面口裂，并用嘴宽归一化。`npm run test:playback` 会固定解码图像，用不同头姿逐帧更新人物。每档预热 8 帧、测量 100 帧，依次输出提交和同步读回的 P50、P95 毫秒数，以及两次回收后的数组缓冲区增量。读回会让显卡和 CPU 同步等待。实际播放帧率请用 `node scripts/realtime.ts` 测量。以上两项回归测试也在 `npm run test:lab` 内执行。
 
 ### 声学拟合与时间轴
+
+整句和实时路径均按每 320 个单声道 16 kHz 样本生成一帧。带词时标的请求先将每次分句的相对时间加上已收样本的时长，再用发音词典和实测频谱校正音节位置。没有时标、时标在句尾挤成一团或文本归一化对不上时，按声学特征匹配。流式只使用编码器已有的 240 毫秒前瞻。连续分片不能重置计时器，已提交的帧不会被后到的词时标改写。
+
+可选的 `phonation` 依次表示语音活动、元音强度、双唇闭合和时标支持程度，范围均为 0 到 1。采样器据此区分停顿、带声闭唇和元音开口。省略这个字段时沿用原轨迹的合成方法。验收时应对照真实音频检查停顿、轻声、连续闭唇音与句尾。语音能量峰只能帮助定位节奏偏差，不能单独作为逐字口型准确率。
 
 工作台与 SDK 共用 `sampleSpeech`。在带发音引导的 40 点语音轨迹中，如果单帧张嘴前后各有两帧完全回到静止口型，采样间隔为 16–25 毫秒，且相邻的发音引导未要求闭唇，采样器将这一帧及其进出插值保持为静止。连续发音、遮挡、显式包络和缺少后续帧的流式片段会跳过此处理，无需等待新数据。视频参考和原始轨迹保持不变。
 

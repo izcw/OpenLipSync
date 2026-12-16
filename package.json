@@ -1,7 +1,7 @@
 {
   "name": "openlipsync-browser",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "exports": {
     ".": {
       "types": "./dist/web/openlipsync.d.ts",
@@ -20,6 +20,7 @@
     "dev": "npm run build:web && npm run assets && vite examples --host 127.0.0.1",
     "watch": "tsc -b config/tsconfig.build.json config/tsconfig.cli.json --watch",
     "doctor": "node scripts/doctor.ts",
+    "version:next": "node scripts/release.mts",
     "workbench": "powershell.exe -NoProfile -File ./start.ps1",
     "build:web": "tsc -b config/tsconfig.build.json config/tsconfig.cli.json --stopBuildOnErrors && node scripts/static.mts",
     "build": "npm run build:web && npm run assets && vite build examples",

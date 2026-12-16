@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Frame, Track } from '../../src/web/openlipsync.ts';
 import { lastFrame, sampleSpeech, decodeTrack } from '../../src/web/profile.ts';
-import { guideMovement, speechExposure } from '../../src/web/speech.ts';
+import { blendSpeechOpening, guideMovement, speechExposure } from '../../src/web/speech.ts';
 import { articulate } from '../../src/web/articulation.ts';
 
 function sample(gap: number): Frame {
@@ -126,6 +126,92 @@ test('a sealed consonant blocks anticipation even when the acoustic pose is open
   assert.equal(sampleSpeech(track, 0, 0)?.dentalGuide?.[2], 0);
 });
 
+test('a one-frame guide dropout cannot mute sustained open speech or erase real closures', () => {
+  const acoustic = (gap: number): Frame => ({
+    ...sample(0.08),
+    guideGap: 0.08,
+    p: Array.from({ length: 40 }, (_, n) => [n === 10 ? 1 : 0, n === 35 ? gap : 0, 0]),
+  });
+  const neutral = acoustic(0.02).p;
+  const vowel = acoustic(0.09);
+  const drop = { ...vowel, guideGap: 0, guideLips: [0, 1, 0, 0] };
+  const track = { neutral, times: [0, 20, 40, 60, 80], frames: [vowel, vowel, drop, vowel, vowel] };
+  for (let ms = 0; ms <= 80; ms += 5) {
+    assert.equal(sampleSpeech(track, lastFrame(track.times, ms), ms)!.speechEnvelope, 1);
+  }
+  for (const frames of [
+    [vowel, vowel, drop, drop, vowel],
+    [vowel, vowel, { ...drop, atRest: true }, vowel, vowel],
+    [vowel, vowel, { ...drop, p: neutral }, vowel, vowel],
+    [vowel, acoustic(0.03), drop, vowel, vowel],
+    [vowel, vowel, drop],
+  ]) {
+    assert.equal(sampleSpeech({ ...track, frames }, 2, 40)!.speechEnvelope, 0);
+  }
+});
+
+test('a held near-closure yields to continuing speech, without opening pauses or labiodentals', () => {
+  const narrow = { ...sample(0.021), guideGap: 0.021 };
+  const track: Track = {
+    neutral: sample(0).p,
+    times: Array.from({ length: 11 }, (_, i) => i * 20),
+    frames: Array(11).fill(narrow),
+  };
+  assert(sampleSpeech(track, 5, 100)!.dentalGuide![0] > 0.05);
+  const contact = { ...narrow, guideLips: [0.021, 1, 0, 1] };
+  const bite = sampleSpeech({ ...track, frames: Array(11).fill(contact) }, 5, 100)!;
+  assert(bite.dentalGuide![0] < 0.022);
+  track.frames[5] = { ...narrow, p: track.neutral };
+  assert.equal(sampleSpeech(track, 5, 100)!.speechEnvelope, 0);
+});
+
+test('timed pulses distinguish a loud bilabial seal, a vowel and a silent breath', () => {
+  const solve = (activity: number, nucleus: number, closure: number, timing: number) => {
+    const points = Array.from({ length: 40 }, (_, i) => [i, i > 30 ? 0.11 + 0.03 * Math.sin(i) : 0, 0]);
+    const frame: Frame = {
+      ...sample(0.12),
+      guideLips: [0.12, 0.85, 0.1, 0],
+      phonation: [activity, nucleus, closure, timing],
+    };
+    const movement = guideMovement(frame, 'zh-CN');
+    blendSpeechOpening(points, 1, 0.6, 0.12, movement, frame.phonation, 'zh-CN');
+    const gaps = Array.from({ length: 9 }, (_, j) => points[39 - j][1] - points[21 + j][1]);
+    return { gaps, round: movement!.round };
+  };
+  const seal = solve(1, 0.9, 1, 1);
+  assert(seal.gaps.every((g) => Math.abs(g) < 1e-6));
+  assert(solve(0, 0, 0, 0).gaps.every((g) => Math.abs(g) < 1e-6));
+  const vowel = solve(1, 0.9, 0, 1);
+  assert(vowel.gaps[4] > solve(1, 0.3, 0, 1).gaps[4] + 0.06);
+  const unmarked = solve(1, 0.9, 1, 0);
+  assert(unmarked.gaps[4] > 0.05);
+  assert(unmarked.round < vowel.round);
+});
+
+test('guided vowels resolve overlapping lip rims before applying the opening limit', () => {
+  const pose = (gap: number) =>
+    Array.from({ length: 40 }, (_, i) => {
+      const s = Math.sin(((i % 20) * Math.PI) / 10);
+      return [i, -s * (gap / 2 + (i < 20 ? 0.1 : 0)), 0];
+    });
+  const solve = (measured: number, goal: number, bite = 0) => {
+    const points = pose(measured);
+    const movement = guideMovement({ ...sample(goal), guideLips: [goal, 1, 0, bite] }, 'yue-HK');
+    blendSpeechOpening(points, 1, 0.6, goal, movement);
+    assert.deepEqual(points[0], [0, -0, 0]);
+    assert(Math.abs(points[25][1] - points[5][1] - 0.1) < 1e-8);
+    assert(Math.abs(points[15][1] - points[35][1] - 0.1) < 1e-8);
+    return points[35][1] - points[25][1];
+  };
+  const vowel = solve(-0.061, 0.073);
+  assert(vowel > 0.03 && vowel < 0.073);
+  assert(solve(-0.01, 0.073) > vowel, 'a releasing vowel must keep moving before the raw rims uncross');
+  assert(solve(-0.08, 0.19) <= 0.065 + 1e-8);
+  assert.equal(solve(0, 0), 0);
+  assert(solve(0, 0.045, 1) < 0.025);
+  assert(Math.abs(solve(0.14, 0.14) - 0.14) < 1e-8);
+});
+
 test('vowel rounding moves corners, contact hides lower crowns and opening differs from return', () => {
   const f = sample(0.12);
   f.guideLips = [0.12, 0.72, 0.115, 0];
@@ -196,6 +282,9 @@ test('decoded JSON is checked once, retaining missing frames and duplicate times
     { language: 'unknown' },
     { guideGap: NaN },
     { guideLips: [1, 2, 3] },
+    { phonation: [1, 0, 0] },
+    { phonation: [1, 0.45, 0, 1.5] },
+    { phonation: [0, NaN, 1, 0] },
   ]) {
     assert.throws(
       () => decodeTrack({ ...track, frames: [null, frame, { ...frame, ...bad }] }),

@@ -328,7 +328,9 @@ article .view-card:has(:checked:not(:disabled)){color:#86ecec;border-color:var(-
 #top .github{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:50%;color:white;border:1px solid #ffffff40}
 #top .github:is(:hover,:focus-visible){color:var(--cyan);border-color:currentColor;background:#01c2c314}
 @media(max-width:740px){#top .headlabel,#top .divider{display:none}}
-@media(max-width:360px){#top{gap:6px}#top h1{font-size:19px}#top #full{padding-inline:10px}}
+#engineVersion{flex:none;color:#82e7dc;font:600 12px/1.4 ui-monospace,monospace;border:1px solid #70e5d744;border-radius:6px;padding:2px 7px;background:#04bbb411}
+@media(max-width:440px){#top{gap:6px;padding-inline:10px}#top h1{font-size:19px}#top #full{padding-inline:10px}#engineVersion{font-size:11px;padding-inline:4px}}
+@media(max-width:350px){#top .logo{width:25px;height:25px}#top h1{font-size:16px}#top .github{width:30px;height:30px}}
 
 header .logo{display:block;width:36px;height:36px;flex:none}
 
