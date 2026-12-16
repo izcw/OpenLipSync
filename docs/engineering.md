@@ -77,6 +77,8 @@ npm run preview
 
 运行 `npm run doctor -- --workbench` 核对配套路径。此命令只检查文件是否存在，不读取密钥、不启动服务。三语视频与轨迹保存在 `output/口型网格实验/<示例 ID>/`，ID 见 [references.ts](../src/web/references.ts)。缺少人物或动作缓存时，启动服务会尝试从工作区内的原始素材生成。`npm run test:workbench` 一次执行以下工作台检查和布局回归。
 
+Windows 下的 `npm run workbench` 使用系统自带的 Windows PowerShell 5.1（`powershell.exe`），无需另装 PowerShell 7（`pwsh`）。如果终端限制运行 `npm.ps1`，可使用 `npm.cmd run workbench`。
+
 `npm run workbench` 和 `./start.ps1` 都会先构建前端，再在仓库根目录运行 `python -m backend`。直接用 Python 启动时，请先执行 `npm run build:web`，并自行设置所需环境变量。离线命令也从仓库根目录以 `python -m backend.tools.<模块名>` 运行，避免依赖当前脚本目录或手动修改 `PYTHONPATH`。工作台地址为 http://127.0.0.1:18779/ 。打开另一终端运行 `npm run test:lab`，检查三语画面、例音、牙齿与连续跟踪。`node tests/verify.ts --layout` 另外覆盖移动端和宽屏工作台。`node scripts/realtime.ts` 测量播放性能，显式添加 `--speech` 会请求外部语音服务并可能计费。用 `--lang=zh-CN`、`--lang=yue-HK` 或 `--lang=en-US` 选择测试短句。请分别记录收到首个 PCM 包、浏览器安排播放以及预览首次开口的时间。安排播放时间不包含实际扬声器的输出延迟。
 
 工作台的「音频驱动」允许在当前浏览器保存个人 MiniMax API Key。浏览器用 AES-GCM 加密后将密文、不可导出的密钥和遮罩存入当前站点的 IndexedDB。页面只展示首尾各四位，过短的值全部隐藏。点击「清除」后，后续试读会恢复使用服务端配置。保存本身不会调用语音服务，也不验证额度。

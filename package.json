@@ -20,7 +20,7 @@
     "dev": "npm run build:web && npm run assets && vite examples --host 127.0.0.1",
     "watch": "tsc -b config/tsconfig.build.json config/tsconfig.cli.json --watch",
     "doctor": "node scripts/doctor.ts",
-    "workbench": "pwsh -NoProfile -File ./start.ps1",
+    "workbench": "powershell.exe -NoProfile -File ./start.ps1",
     "build:web": "tsc -b config/tsconfig.build.json config/tsconfig.cli.json --stopBuildOnErrors && node scripts/static.mts",
     "build": "npm run build:web && npm run assets && vite build examples",
     "preview": "vite preview --config scripts/preview.mts",
